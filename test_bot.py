@@ -1,100 +1,117 @@
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
-from moviebot import MyClient
-import discord
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
-class TestMyClient(unittest.TestCase):
+from discord.ext import commands
+from pymongo.errors import ConnectionFailure
+
+from bot import MovieBot
+
+
+class MovieBotTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        # Create a mock for discord.Intents
-        self.mock_intents = MagicMock(spec=discord.Intents)
-        self.mock_intents.message_content = True
+        self.client = AsyncMock()
+        self.movies = MagicMock()
+        self.movies.find_one = AsyncMock(return_value=None)
+        self.movies.update_one = AsyncMock(return_value=SimpleNamespace(upserted_id=1))
+        self.bot = MovieBot(self.client, self.movies, "test-key")
+        self.bot.session = MagicMock()
+        self.bot.session.close = AsyncMock()
+        self.ctx = SimpleNamespace(bot=self.bot, send=AsyncMock())
+        self.response = self.bot.session.get.return_value.__aenter__.return_value
+        self.response.raise_for_status = MagicMock()
+        self.response.json = AsyncMock(return_value={"results": []})
 
-        # Patch discord.Intents.default to return our mock
-        patcher = patch('discord.Intents.default', return_value=self.mock_intents)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    async def invoke(self, name, **kwargs):
+        command = self.bot.get_command(name)
+        await command(self.ctx, **kwargs)
 
-        # Create the client with the mocked intents
-        self.client = MyClient(intents=self.mock_intents)
-        self.client.db = MagicMock()
+    async def test_add_command_registers_title_argument(self):
+        command = self.bot.get_command("addmovie")
+        self.assertEqual(list(command.clean_params), ["movie_name"])
 
-    @patch('moviebot.discord.Client.setup_hook')
-    @patch('moviebot.aiohttp.ClientSession')
-    async def test_setup_hook(self, mock_session, mock_setup_hook):
-        await self.client.setup_hook()
-        mock_session.assert_called_once()
-        self.assertIsNotNone(self.client.session)
+    async def test_add_normalizes_and_deduplicates_titles(self):
+        self.response.json.return_value = {
+            "results": [{"title": "The Movie", "id": 42, "release_date": None}]
+        }
+        await self.invoke("addmovie", movie_name=" * THE   movie * the Movie * ")
+        self.movies.find_one.assert_awaited_once_with({"name": "the Movie"})
+        self.movies.update_one.assert_awaited_once_with(
+            {"name": "the Movie"},
+            {"$setOnInsert": {
+                "name": "the Movie", "title": "The Movie", "release_year": "????",
+                "rating": 0, "tmdb_id": 42,
+            }},
+            upsert=True,
+        )
+        self.ctx.send.assert_awaited_once_with("✅ Added: the Movie")
 
-    async def test_set_prefix(self):
-        message = AsyncMock()
-        await self.client.set_prefix(message, "!")
-        self.assertEqual(self.client.prefix, "!")
-        message.channel.send.assert_called_once_with("Prefix has been set to: !")
+    async def test_add_rejects_blank_and_overlong_titles(self):
+        for title in (" * * ", "x" * 201):
+            with self.subTest(title=title):
+                await self.invoke("addmovie", movie_name=title)
+        self.movies.find_one.assert_not_awaited()
+        self.bot.session.get.assert_not_called()
+        self.assertEqual(self.ctx.send.await_count, 2)
 
-    @patch('moviebot.MyClient.insert_movie')
-    async def test_add_movie(self, mock_insert_movie):
-        message = AsyncMock()
-        mock_insert_movie.return_value = "Test Movie"
-        await self.client.add_movie(message, "Test Movie")
-        mock_insert_movie.assert_called_once_with("Test Movie")
-        message.channel.send.assert_called_once_with('Movies added to the list: Test Movie')
+    async def test_existing_movie_skips_tmdb_and_write(self):
+        self.movies.find_one.return_value = {"name": "Movie"}
+        await self.invoke("addmovie", movie_name="movie")
+        self.bot.session.get.assert_not_called()
+        self.movies.update_one.assert_not_awaited()
+        self.ctx.send.assert_awaited_once_with("⚠️ 'Movie' is already in the list.")
 
-    @patch('moviebot.MyClient.list_movies_from_db')
-    async def test_list_movies(self, mock_list_movies):
-        message = AsyncMock()
-        mock_list_movies.return_value = [
-            {
-                'name': 'Test Movie',
-                'title': 'Test Movie Title',
-                'release_year': '2023',
-                'where_to_watch_services': ['Netflix', 'Hulu'],
-                'rating': 8.5
-            }
+    async def test_add_unmatched_title_and_report_existing_at_write(self):
+        self.movies.update_one.side_effect = [
+            SimpleNamespace(upserted_id=1), SimpleNamespace(upserted_id=None)
         ]
-        await self.client.list_movies(message)
-        mock_list_movies.assert_called_once()
-        message.channel.send.assert_called_once()
+        await self.invoke("addmovie", movie_name="unmatched * existing")
+        self.movies.update_one.assert_any_await(
+            {"name": "Unmatched"}, {"$setOnInsert": {"name": "Unmatched"}}, upsert=True
+        )
+        self.ctx.send.assert_any_await("⚠️ 'Existing' is already in the list.")
+        self.ctx.send.assert_any_await("✅ Added: Unmatched")
 
-    @patch('moviebot.MyClient.update_movie_in_db')
-    async def test_update_movie(self, mock_update_movie):
-        message = AsyncMock()
-        await self.client.update_movie(message, "Old Movie New Movie")
-        mock_update_movie.assert_called_once_with("Old Movie", "New Movie")
-        message.channel.send.assert_called_once_with('Movie "Old Movie" updated to "New Movie".')
+    async def test_tmdb_timeout_reports_failure_without_writing(self):
+        self.response.json.side_effect = TimeoutError
+        await self.invoke("addmovie", movie_name="movie")
+        self.movies.update_one.assert_not_awaited()
+        self.ctx.send.assert_awaited_once_with(
+            "Could not look up 'Movie' on TMDB. Please try again later."
+        )
 
-    @patch('moviebot.MyClient.movie_exists')
-    @patch('moviebot.MyClient.delete_movie_from_db')
-    async def test_delete_movie(self, mock_delete_movie, mock_movie_exists):
-        message = AsyncMock()
-        mock_movie_exists.return_value = True
-        mock_delete_movie.return_value = 'Movie "Test Movie" deleted from the list.'
-        await self.client.delete_movie(message, "Test Movie")
-        mock_delete_movie.assert_called_once_with("Test Movie")
-        message.channel.send.assert_called_once_with('Movie "Test Movie" deleted from the list.')
+    async def test_random_sample_handles_legacy_and_empty_collection(self):
+        cursor = MagicMock()
+        cursor.__aenter__.return_value = cursor
+        cursor.__anext__.side_effect = [{"name": "Legacy"}, StopAsyncIteration]
+        self.movies.aggregate = AsyncMock(return_value=cursor)
+        await self.invoke("randommovie")
+        await self.invoke("randommovie")
+        self.movies.aggregate.assert_awaited_with([{"$sample": {"size": 1}}])
+        self.ctx.send.assert_any_await("🎬 **Random Pick:** Legacy\n🗓️ Year: N/A\n⭐ Rating: N/A")
+        self.ctx.send.assert_any_await("The list is empty!")
+        self.assertEqual(cursor.__aexit__.await_count, 2)
 
-    @patch('moviebot.MyClient.delete_all_movies_from_db')
-    async def test_delete_all_movies(self, mock_delete_all):
-        message = AsyncMock()
-        mock_delete_all.return_value = 5
-        await self.client.delete_all_movies(message)
-        mock_delete_all.assert_called_once()
-        message.channel.send.assert_called_once_with('5 movies have been deleted.')
+    async def test_list_chunks_long_legacy_names_without_dropping_data(self):
+        cursor = self.movies.find.return_value.sort.return_value
+        cursor.__aenter__.return_value = cursor
+        cursor.__aiter__.return_value = [{"name": "A" * 2100}, {"name": "B"}]
+        await self.invoke("listmovies")
+        messages = [call.args[0] for call in self.ctx.send.await_args_list]
+        self.assertTrue(all(0 < len(message) <= 2000 for message in messages))
+        self.assertEqual("".join(messages), "**Current Movie List:**\n- " + "A" * 2100 + " (N/A)\n- B (N/A)\n")
+        self.movies.find.return_value.sort.assert_called_once_with("name", 1)
+        cursor.__aexit__.assert_awaited_once()
 
-    @patch('moviebot.random.randint')
-    async def test_roll_dice(self, mock_randint):
-        message = AsyncMock()
-        mock_randint.return_value = 4
-        await self.client.roll_dice(message, "6")
-        mock_randint.assert_called_once_with(1, 6)
-        message.channel.send.assert_called_once_with("You rolled a 6-sided dice and got: 4")
+    async def test_database_error_has_generic_reply(self):
+        error = commands.CommandInvokeError(ConnectionFailure("private details"))
+        await self.bot.on_command_error(self.ctx, error)
+        self.ctx.send.assert_awaited_once_with(
+            "The movie database is unavailable. Please try again later."
+        )
 
-    @patch('moviebot.MyClient.select_random_movie')
-    async def test_random_movie(self, mock_select_random):
-        message = AsyncMock()
-        mock_select_random.return_value = "Random Movie Details"
-        await self.client.random_movie(message)
-        mock_select_random.assert_called_once()
-        message.channel.send.assert_called_once_with("Random Movie Details")
-
-if __name__ == '__main__':
-    unittest.main()
+    async def test_close_releases_session_and_database(self):
+        async with self.bot:
+            pass
+        self.bot.session.close.assert_awaited_once()
+        self.client.close.assert_awaited_once()
