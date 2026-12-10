@@ -80,6 +80,14 @@ The command shortcuts remain available for explicit title picks or more filters.
 
 Polls and active votes survive a restart. MovieBot stores the host ID, shortlist, and one choice per voter while voting is open. Closing saves aggregate totals and removes the voter IDs and choices. Opening another poll replaces the previous result in MongoDB.
 
+### Schedule the winning title
+
+After a clear winner, the host or someone with **Manage Messages** can click **Schedule Discord event** on the result. Enter the start time with a UTC offset (for example, `2027-01-16 19:30 -05:00`), the duration in minutes, and the venue or meeting location.
+
+MovieBot creates a Discord Scheduled Event named after the winning title and posts its link in the poll channel. Members open the event and select **Interested** to opt in through Discord. The bot needs the server's **Create Events** permission. Ties and polls with no votes need a decided winner before scheduling through MovieBot.
+
+Use `!movienight status` to find the event link after scheduling. If Discord reports an uncertain result, MovieBot checks the server's Events list before it will confirm a repeat request.
+
 ## Existing data, duplicate review, and recovery
 
 New catalog writes use MongoDB's unique `_id` with a source, media type, and provider ID, or a normalized key for name-only entries. This keeps repeated and concurrent adds of the same identity in one document. Remakes and TV series can have the same display name. Existing entries remain readable with their original IDs. A recognized unresolved name-only entry blocks a matching verified addition until reviewed. Source IDs belong to their own provider, so a title represented independently in both a custom catalog and TMDB may require reconciliation.

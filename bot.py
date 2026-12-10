@@ -15,6 +15,7 @@ from catalog import (
 
 from discovery import search_titles, show_title
 from messages import InputError, MESSAGE_LIMIT, send_chunks
+from movie_events import MovieNightScheduleButton
 from movie_night import MovieNightButton, MovieNightCloseButton, MovieNightSetupButton, movie_night
 from recommendations import groupwatch, preferences, recommend, start_here
 from tracking import history, watchlist
@@ -54,7 +55,9 @@ class MovieBot(commands.Bot):
             self.add_command(command.copy())
 
     async def setup_hook(self):
-        self.add_dynamic_items(MovieNightButton, MovieNightCloseButton, MovieNightSetupButton)
+        self.add_dynamic_items(
+            MovieNightButton, MovieNightCloseButton, MovieNightSetupButton, MovieNightScheduleButton,
+        )
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
 
     async def close(self):

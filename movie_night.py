@@ -9,8 +9,9 @@ from discord.ext import commands
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from catalog import SELECTOR, card, identity
+from catalog import SELECTOR, card, identity, text
 from messages import InputError, send_chunks
+from movie_events import MovieNightScheduleButton, event_url, winner_index
 from recommendations import catalog_rows, features, group_picks, rank
 from tracking import saved_title
 
@@ -24,16 +25,17 @@ USAGE = (
 
 
 async def open_poll(collection, channel, host, records):
-    entries = {identity(row): card(row) for row in records}
+    entries = {identity(row): row for row in records}
     choices = [
-        f"{label} · {key}" if SELECTOR.fullmatch(key) else label
-        for key, label in entries.items()
+        f"{card(row)} · {key}" if SELECTOR.fullmatch(key) else card(row)
+        for key, row in entries.items()
     ]
     if not 2 <= len(choices) <= MAX_CHOICES:
         raise InputError("A movie night needs 2–5 distinct titles. Add titles or loosen the filters.")
     poll = {
         "_id": channel, "token": uuid4().hex, "host": host,
         "open": True, "choices": choices, "votes": {},
+        "event_titles": [text(row.get("title"), text(row.get("name"), "Movie night")) for row in entries.values()],
     }
     try:
         await collection.replace_one({"_id": channel, "open": False}, poll, upsert=True)
@@ -283,6 +285,15 @@ async def show_poll(ctx, poll):
         leaders = [name for name, count in zip(choices, counts) if count == highest]
         headline = f"Winner · {leaders[0]}" if len(leaders) == 1 else f"Tie · {' / '.join(leaders)}"
     tally = "\n".join(f"{count} · {name}" for name, count in zip(choices, counts))
+    if winner_index(poll) is not None and poll.get("token"):
+        view = discord.ui.View(timeout=None)
+        event_id = poll.get("event", {}).get("id")
+        if event_id:
+            view.add_item(discord.ui.Button(label="View Discord event", url=event_url(ctx.guild, event_id)))
+        else:
+            view.add_item(MovieNightScheduleButton(poll["token"]))
+        await ctx.send(f"**{headline}**\n{tally}", view=view)
+        return
     # The tally and tie headline can repeat all five long titles in one result.
     await send_chunks(ctx, f"**{headline}**\n{tally}")
 

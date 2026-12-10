@@ -33,3 +33,9 @@
 - Made `!movienight` post a reusable setup button. The private planner accepts catalog genres, a runtime cap and shortlist size through dropdowns, then posts the poll in the same channel.
 - Added a persistent **Close voting** button with the same host and moderator permissions as the command. Preserved typed shortcuts for manual choices and advanced filters.
 - Passed 33 local tests, exercising setup, dropdown selection, poll posting, close authorization, and restart recovery against temporary MongoDB. Live Discord rendering and delivery still need a private test server.
+
+## 2026-12-10 · Discord events from movie-night winners
+
+- Added a scheduling button to decisive poll results. Authorized hosts and moderators enter a start time with UTC offset, duration, and meeting location. MovieBot uses the winning title for a server-only Discord Scheduled Event and posts the opt-in link.
+- Stored the Discord event ID with the completed poll. Repeat submissions reuse the event, and an uncertain Discord response can be reconciled from the server's event list.
+- Passed 36 local tests including MongoDB persistence, event name and timing, authorization, repeat submissions, and reconciliation. Discord event creation used a mocked API. Live creation and RSVP still require a private Discord test server and Create Events permission.

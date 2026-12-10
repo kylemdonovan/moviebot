@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -153,6 +154,37 @@ class MongoIntegration(unittest.IsolatedAsyncioTestCase):
         closed = await nights.find_one({"_id": "100"})
         self.assertEqual(closed["counts"], [9, 1])
         self.assertNotIn("votes", closed)
+
+        schedule = host.send.await_args.kwargs["view"].children[0]
+        ui.response.send_modal = AsyncMock()
+        await schedule.callback(ui)
+        modal = ui.response.send_modal.await_args.args[0]
+        begins = (datetime.now(UTC) + timedelta(days=2)).replace(microsecond=0)
+        modal.start._value = begins.isoformat()
+        modal.venue._value = "Screening room"
+        modal.duration._value = "95"
+        guild = SimpleNamespace(
+            id=400, create_scheduled_event=AsyncMock(return_value=SimpleNamespace(id=500)),
+            fetch_scheduled_events=AsyncMock(return_value=[]),
+        )
+        ui.guild = host.guild = guild
+        ui.user = outsider.author
+        await modal.on_submit(ui)
+        guild.create_scheduled_event.assert_not_called()
+        self.assertIn("Only the host", ui.followup.send.await_args.args[0])
+        ui.user = host.author
+        await modal.on_submit(ui)
+        event = guild.create_scheduled_event.await_args.kwargs
+        self.assertEqual(event["name"], "Paper Kites")
+        self.assertEqual(event["end_time"], begins + timedelta(minutes=95))
+        self.assertEqual(event["location"], "Screening room")
+        url = "https://discord.com/events/400/500"
+        self.assertIn(url, host.send.await_args.args[0])
+        await modal.on_submit(ui)
+        guild.create_scheduled_event.assert_awaited_once()
+        self.assertIn(url, ui.followup.send.await_args.args[0])
+        await night(host, "status")
+        self.assertEqual(host.send.await_args.kwargs["view"].children[0].url, url)
         await night(host, "open", query="local:movie:1 | local:tv:1")
         self.assertFalse(await record_vote(nights, "100", active["token"], "20", 2))
         latest = await nights.find_one({"_id": "100"})
