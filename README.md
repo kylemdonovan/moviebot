@@ -1,57 +1,79 @@
-# Moviebot
+# MovieBot
 
-Moviebot keeps a shared Discord watchlist in MongoDB and looks up movie
-titles, release years, and ratings through TMDB.
+MovieBot manages a shared movie and TV catalog in Discord, with personal watchlists, viewing history, and recommendations. It uses Discord.py and async PyMongo. TMDB and a local JSON catalog are optional metadata sources.
+
+## Try the release candidate offline
+
+Use Python 3.12. The demo and default tests need no Discord, MongoDB, or TMDB credentials.
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python -m unittest discover -v
+python demo.py
+```
+
+The demo ranks fictional titles from [the synthetic catalog](fixtures/cinematica.json). It shows a director and decade filter, discovery beyond familiar genres, and a group pick that satisfies both ballots. To also verify real persistence, install MongoDB Community Server and pass the path to its executable. The integration test starts and stops an isolated instance on loopback with a temporary data directory. MongoDB 8.0.18 was used for release testing.
+
+```sh
+MOVIEBOT_TEST_MONGOD=/absolute/path/to/mongod python -m unittest discover -v
+```
+
+## Install the Discord bot
+
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications). Enable **Message Content Intent** and invite the bot to a private test server with permission to view channels and send messages.
+2. Start or provision MongoDB with a dedicated database user for MovieBot. Give it read/write access to the configured database. For an isolated test, use a fresh database.
+3. Copy the example below and set `DISCORD_BOT_TOKEN` and `MONGODB_URI` through environment variables or your host's secret settings. Set `DATABASE_NAME` and `COLLECTION_NAME` to override the defaults `moviebot` and `watchlist`.
+4. Enable metadata by setting `MOVIEBOT_CATALOG=fixtures/cinematica.json` for the synthetic catalog, or `TMDB_API_KEY` for TMDB movie and series metadata. An existing `config.py` with the same settings still works.
+
+```sh
+cp config.example.py config.py
+MOVIEBOT_CATALOG=fixtures/cinematica.json python bot.py
+```
+
+The configured database uses `<COLLECTION_NAME>.movies` for the shared catalog and `<COLLECTION_NAME>.personal` for Discord user IDs, title snapshots, preferences, and viewing dates. Servers served by the same instance share the catalog. Restrict access to the bot's channels accordingly. Personal commands run in DMs and use the caller's Discord ID. Group ballots use the preferences supplied in the command and are never written to MongoDB by MovieBot.
+
+For TMDB, get a v3 key from [TMDB settings](https://www.themoviedb.org/settings/api) and follow TMDB's [API terms and attribution guidance](https://developer.themoviedb.org/docs/faq). This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata covers titles, years, genres, directors where provided, original language, runtime, and ratings. MovieBot makes no claims about streaming availability. To see the real lookup end to end, set a key and test `!addmovie Alien (1979) [movie]` in a private test channel. The local fixture schema uses source IDs such as `local:tv:1`. Keep those IDs stable when editing metadata.
+
+## Commands
 
 | Command | Behavior |
 | --- | --- |
-| `!addmovie Alien * The Thing` | Add one or more titles, up to 200 characters each |
-| `!listmovies` | Show the saved titles in alphabetical order |
-| `!randommovie` | Pick a saved movie |
-| `!help` | Show command help |
+| `!start` or `!help` | Show onboarding or command help |
+| `!addmovie Signal at Dawn` | Show candidate IDs when a title is ambiguous |
+| `!addmovie Signal at Dawn (1994) [movie]` | Resolve an exact title or alias with optional year and type |
+| `!addmovie local:movie:1 * local:tv:1` | Save up to 10 movies or series using title queries or source IDs |
+| `!listmovies`, `!randommovie` | Browse or sample the shared collection |
+| `!watchlist add local:movie:1` | Save a title in a DM. Use `list` to browse or `remove` with the same selector |
+| `!history add local:movie:1` | Mark a title watched in a DM. Repeating it updates the latest watch date. Use `list` or `remove` to manage history |
+| `!preferences genre=drama director="Sam Ito" language=en era=1990s` | Replace your saved taste preferences in a DM. Call without arguments to view or use `clear` to reset |
+| `!recommend type=movie runtime=110 limit=3 diversity=on discovery=on` | Rank unwatched titles in a DM with reasons |
+| `!groupwatch genre=drama \| genre=comedy -- runtime=110` | Rank picks for two to eight volunteered ballots with optional shared filters |
 
-## Install and run
+Quotes preserve spaces in option values. Recommendation filters are `genre`, `director`, `era` (decade), `language` (original language code with TMDB), `type` (`movie` or `tv`), and `runtime` (maximum minutes, per episode for TV). A title with missing metadata is excluded when that field is filtered. Personal recommendations exclude recorded watches, favor saved preferences and titles on the personal watchlist, and use catalog ratings to break score ties. Diversity reduces repeated genres across the returned picks. Discovery favors genres outside the genres seen in viewing history or explicitly preferred when history is empty. Group ranking combines average and lowest ballot fit and shows how many ballots each pick matched.
 
-1. Install Python 3.12 and provision a MongoDB database with a dedicated
-   user that has read and write access to the watchlist database.
-2. In the [Discord Developer Portal](https://discord.com/developers/applications),
-   create a bot and enable **Message Content Intent** on the Bot page.
-   Install it in your server with permission to view channels and send messages.
-3. Get a v3 API key from [TMDB](https://www.themoviedb.org/settings/api).
-4. Install the pinned dependencies and copy the example configuration.
+With no metadata match, a plain `!addmovie` title is saved as a name-only movie. Incomplete or ambiguous matches prompt for a choice. To resolve a title when a metadata provider is unavailable, use an ID from an enabled source. Names alone cannot safely resolve old entries with conflicting metadata.
 
-   ```sh
-   python3.12 -m venv .venv
-   . .venv/bin/activate
-   python -m pip install -r requirements.txt
-   cp config.example.py config.py
-   ```
+## Existing data, duplicate review, and recovery
 
-5. Supply `DISCORD_BOT_TOKEN`, `TMDB_API_KEY`, and `MONGODB_URI` through your
-   shell environment or host's secret settings. Set `DATABASE_NAME` and
-   `COLLECTION_NAME` if you need values other than `moviebot` and `watchlist`.
-   Start the bot with `python bot.py`.
+New catalog writes use MongoDB's unique `_id` with a source, media type, and provider ID, or a normalized key for name-only entries. This keeps repeated and concurrent adds of the same identity in one document. Remakes and TV series can have the same display name. Existing entries remain readable with their original IDs. A recognized unresolved name-only entry blocks a matching verified addition until reviewed. Source IDs belong to their own provider, so a title represented independently in both a custom catalog and TMDB may require reconciliation.
 
-An existing `config.py` works with the same settings. The bot accesses
-`<COLLECTION_NAME>.movies` inside the configured database, preserving the
-collection used by earlier versions. Every server using a bot instance
-shares its configured list. Restrict the bot's channel access to the
-people who should use that list.
+Before replacing an earlier deployment, stop its writers, back up both collections to a trusted local destination with MongoDB Database Tools, and test restoring to a separate database. With a read-only account, use the audit below. Its proposed retained IDs prefer a canonical `_id`, then metadata completeness, with the ID breaking ties. Review every conflict and preserve missing or differing fields before approval. Keep the report local if it contains private catalog details.
 
-Successful TMDB searches with no matches save the supplied name. Failed
-lookups return a retry message and leave the list unchanged for that title.
+```sh
+python catalog_audit.py --database moviebot --collection watchlist
+```
 
-## Tests and hosting
+For example, with writes paused, these commands create a compressed backup of the bot database and restore the two collections into a fresh database for rehearsal. Configure MongoDB Database Tools authentication through a protected local tools config file. The restore command assumes the example database and collection names.
 
-Run `python -m unittest discover -v` to test the command callbacks without
-Discord, TMDB, or MongoDB credentials.
+```sh
+mongodump --config /path/to/tools-config.yml --db moviebot --archive=moviebot-backup.gz --gzip
+mongorestore --config /path/to/tools-config.yml --archive=moviebot-backup.gz --gzip \
+  --nsInclude='moviebot.watchlist.*' --nsFrom='moviebot.watchlist.*' --nsTo='moviebot_rehearsal.watchlist.*'
+```
 
-Run one long-lived process on an existing always-on machine for minimal
-additional hosting cost. The bot connects outbound to Discord, TMDB,
-and MongoDB and needs no inbound HTTP port. A cloud worker or small VM
-also works if it supports an always-on process. GitHub Actions is suitable
-for testing. A MongoDB Atlas Free cluster is an option for small lists,
-subject to its current quotas and database network access settings.
-Use a process supervisor to restart the bot after failures and verify
-`!addmovie`, `!listmovies`, and `!randommovie` in a private test channel
-before wider use.
+Verify counts, audit findings, catalog reads, and DM state in the restored database before any cutover. For rollback, pause writes, keep the affected database for review, restore the last verified snapshot to a fresh database, then switch `DATABASE_NAME` after checking it. Restore from the latest adequate backup to limit the loss of writes since the snapshot. Existing duplicates and any production cleanup or index cutover are tracked in [issue #2](https://github.com/kylemdonovan/moviebot/issues/2).
+
+The bot can run on an existing always-on machine and needs no inbound HTTP port. Use local tests for release verification. The repository's GitHub Actions workflow remains manual.
