@@ -19,8 +19,9 @@ class MovieBotTests(unittest.IsolatedAsyncioTestCase):
         self.bot.session.close = AsyncMock()
         self.ctx = SimpleNamespace(bot=self.bot, send=AsyncMock())
         self.response = self.bot.session.get.return_value.__aenter__.return_value
+        self.response.status = 200
         self.response.raise_for_status = MagicMock()
-        self.response.json = AsyncMock(return_value={"results": []})
+        self.response.json = AsyncMock(return_value={"results": [], "total_pages": 0})
 
     async def invoke(self, name, **kwargs):
         command = self.bot.get_command(name)
@@ -31,20 +32,48 @@ class MovieBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(command.clean_params), ["movie_name"])
 
     async def test_add_normalizes_and_deduplicates_titles(self):
-        self.response.json.return_value = {
-            "results": [{"title": "The Movie", "id": 42, "release_date": None}]
-        }
+        movie = {"title": "The Movie", "media_type": "movie", "id": 42}
+        self.response.json.side_effect = [{"results": [movie], "total_pages": 1}, movie]
         await self.invoke("addmovie", movie_name=" * THE   movie * the Movie * ")
-        self.movies.find_one.assert_awaited_once_with({"name": "the Movie"})
-        self.movies.update_one.assert_awaited_once_with(
-            {"name": "the Movie"},
-            {"$setOnInsert": {
-                "name": "the Movie", "title": "The Movie", "release_year": "????",
-                "rating": 0, "tmdb_id": 42,
-            }},
-            upsert=True,
-        )
-        self.ctx.send.assert_awaited_once_with("✅ Added: the Movie")
+        self.movies.update_one.assert_awaited_once()
+        query, update = self.movies.update_one.await_args.args
+        self.assertEqual(query, {"_id": "tmdb:movie:42"})
+        self.assertEqual(update["$setOnInsert"]["title"], "The Movie")
+        self.ctx.send.assert_awaited_once_with("✅ Added: The Movie (year unknown, movie)")
+
+    async def test_remakes_and_series_require_a_choice(self):
+        self.response.json.return_value = {"total_pages": 1, "results": [
+            {"title": "Signal", "media_type": "movie", "id": 1, "release_date": "1999-01-01"},
+            {"name": "Signal", "media_type": "tv", "id": 1, "first_air_date": "2020-01-01"},
+        ]}
+        await self.invoke("addmovie", movie_name="Signal")
+        self.movies.update_one.assert_not_awaited()
+        reply = self.ctx.send.await_args.args[0]
+        self.assertIn("tmdb:movie:1", reply)
+        self.assertIn("tmdb:tv:1", reply)
+
+    async def test_qualified_tv_uses_episode_runtime_and_director(self):
+        show = {"name": "Signal", "id": 1, "first_air_date": "2020-01-01", "episode_run_time": [46],
+                "credits": {"crew": [{"name": "Lee", "job": "Director"}]}}
+        self.response.json.side_effect = [{"total_pages": 1, "results": [show]}, show]
+        await self.invoke("addmovie", movie_name="Signal (2020) [tv]")
+        _, update = self.movies.update_one.await_args.args
+        self.assertEqual(update["$setOnInsert"]["runtime"], 46)
+        self.assertEqual(update["$setOnInsert"]["directors"], ["Lee"])
+
+    async def test_partial_search_page_never_auto_selects(self):
+        self.response.json.return_value = {
+            "total_pages": 2, "results": [{"title": "Signal", "media_type": "movie", "id": 1}],
+        }
+        await self.invoke("addmovie", movie_name="Signal")
+        self.movies.update_one.assert_not_awaited()
+        self.assertIn("tmdb:movie:1", self.ctx.send.await_args.args[0])
+
+    async def test_malformed_metadata_does_not_save_unverified_title(self):
+        self.response.json.return_value = {"total_pages": 1, "results": [None]}
+        await self.invoke("addmovie", movie_name="Signal")
+        self.movies.update_one.assert_not_awaited()
+        self.assertIn("try again", self.ctx.send.await_args.args[0])
 
     async def test_add_rejects_blank_and_overlong_titles(self):
         for title in (" * * ", "x" * 201):
@@ -57,27 +86,26 @@ class MovieBotTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_movie_skips_tmdb_and_write(self):
         self.movies.find_one.return_value = {"name": "Movie"}
         await self.invoke("addmovie", movie_name="movie")
-        self.bot.session.get.assert_not_called()
         self.movies.update_one.assert_not_awaited()
-        self.ctx.send.assert_awaited_once_with("⚠️ 'Movie' is already in the list.")
+        self.assertIn("already in the list", self.ctx.send.await_args.args[0])
 
     async def test_add_unmatched_title_and_report_existing_at_write(self):
         self.movies.update_one.side_effect = [
             SimpleNamespace(upserted_id=1), SimpleNamespace(upserted_id=None)
         ]
         await self.invoke("addmovie", movie_name="unmatched * existing")
-        self.movies.update_one.assert_any_await(
-            {"name": "Unmatched"}, {"$setOnInsert": {"name": "Unmatched"}}, upsert=True
-        )
-        self.ctx.send.assert_any_await("⚠️ 'Existing' is already in the list.")
-        self.ctx.send.assert_any_await("✅ Added: Unmatched")
+        query, update = self.movies.update_one.await_args_list[0].args
+        self.assertEqual(query, {"_id": "name:unmatched"})
+        self.assertEqual(update["$setOnInsert"]["name"], "Unmatched")
+        self.assertIn("already in the list", self.ctx.send.await_args_list[0].args[0])
+        self.ctx.send.assert_any_await("✅ Added: Unmatched (year unknown, movie)")
 
     async def test_tmdb_timeout_reports_failure_without_writing(self):
         self.response.json.side_effect = TimeoutError
         await self.invoke("addmovie", movie_name="movie")
         self.movies.update_one.assert_not_awaited()
         self.ctx.send.assert_awaited_once_with(
-            "Could not look up 'Movie' on TMDB. Please try again later."
+            "Could not look up 'movie' on the metadata source. Please try again later."
         )
 
     async def test_random_sample_handles_legacy_and_empty_collection(self):

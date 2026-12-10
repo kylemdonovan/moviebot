@@ -1,15 +1,19 @@
-import asyncio
 import logging
+import os
 
 import aiohttp
 import discord
 from discord.ext import commands
 from pymongo import AsyncMongoClient
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from pymongo.server_api import ServerApi
 
+from catalog import (
+    LocalCatalog, MetadataError, SELECTOR, TMDBCatalog, card, exact_matches,
+    identity, normalize, parse_title,
+)
+
 LOGGER = logging.getLogger(__name__)
-TMDB_SEARCH_URL = "https://api.themoviedb.org/3/search/movie"
 MESSAGE_LIMIT = 2000
 
 
@@ -23,7 +27,7 @@ def capitalize_movie_name(movie_name):
 
 
 class MovieBot(commands.Bot):
-    def __init__(self, mongo_client, movies, tmdb_api_key):
+    def __init__(self, mongo_client, movies, tmdb_api_key, local_catalog=None):
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(
@@ -35,6 +39,7 @@ class MovieBot(commands.Bot):
         self.movies = movies
         self.tmdb_api_key = tmdb_api_key
         self.session = None
+        self.local_catalog = local_catalog or LocalCatalog()
         for command in (add_movie, random_movie, list_movies):
             self.add_command(command.copy())
 
@@ -63,50 +68,99 @@ class MovieBot(commands.Bot):
         else:
             await super().on_command_error(ctx, error)
 
+async def resolve_metadata(bot, query):
+    tmdb = TMDBCatalog(bot.session, bot.tmdb_api_key) if bot.tmdb_api_key else None
+    providers = {"tmdb": tmdb, "local": bot.local_catalog}
+    if SELECTOR.fullmatch(query):
+        provider = providers[query.split(":")[0]]
+        if provider is None:
+            raise ValueError("That metadata source is disabled.")
+        record = await provider.details(query)
+        if record is None:
+            raise ValueError(f"No title found for {query}.")
+        return record
+
+    if query.casefold().startswith(("tmdb:", "local:")):
+        raise ValueError("Use a catalog ID like tmdb:movie:123 or local:tv:1.")
+
+    title, release_year, kind = parse_title(query)
+    candidates = {}
+    complete = True
+    for provider in (bot.local_catalog, tmdb):
+        if provider is None:
+            continue
+        records, finished = await provider.search(title, release_year, kind)
+        complete = complete and finished
+        for record in records:
+            candidates.setdefault(identity(record), (record, provider))
+    matches = exact_matches((row for row, _ in candidates.values()), title, release_year, kind)
+    if len(matches) == 1 and complete:
+        key = identity(matches[0])
+        record = await candidates[key][1].details(key)
+        if record is None:
+            raise MetadataError
+        return record
+    if candidates or not complete:
+        choices = matches or [row for row, _ in candidates.values()]
+        listing = "\n".join(f"- {card(row)} · {identity(row)}" for row in choices[:8])
+        raise ValueError(f"Please choose a catalog ID or narrow the title with (year) [movie/tv].\n{listing}".strip())
+    if release_year or kind:
+        raise ValueError("No verified match. Check the title, year or media type.")
+    return {"name": capitalize_movie_name(title), "media_type": "movie"}
+
+
+async def save_title(collection, record):
+    key = identity(record)
+    name = record.get("name") or capitalize_movie_name(record["title"])
+    legacy_names = {name, *(capitalize_movie_name(alias) for alias in record.get("aliases", []))}
+    legacy_conditions = [{"catalog_id": None, "name": {"$in": sorted(legacy_names)}, "tmdb_id": None}]
+    if key.startswith("tmdb:movie:"):
+        legacy_conditions.append({"catalog_id": None, "tmdb_id": record["tmdb_id"]})
+    if SELECTOR.fullmatch(key):
+        legacy_conditions.append({"catalog_id": {"$in": [
+            f"name:{normalize(label)}" for label in sorted(legacy_names)
+        ]}})
+    else:
+        legacy_conditions.append({"name": name})
+    if await collection.find_one({"$or": legacy_conditions}):
+        return False
+    entry = {**record, "_id": key, "catalog_id": key, "name": name}
+    try:
+        result = await collection.update_one({"_id": key}, {"$setOnInsert": entry}, upsert=True)
+    except DuplicateKeyError:
+        if await collection.find_one({"_id": key}):
+            return False
+        raise
+    return result.upserted_id is not None
+
+
 @commands.command(name="addmovie")
 async def add_movie(ctx, *, movie_name: str):
-    """Add one movie or multiple titles separated by *."""
-    names = dict.fromkeys(capitalize_movie_name(name) for name in movie_name.split("*"))
-    names.pop("", None)
-    if not names or any(len(name) > 200 for name in names):
-        await ctx.send("Provide at least one title, with up to 200 characters per title.")
+    """Add a movie or TV series by title, title (year) [type], or catalog ID. Separate titles with *."""
+    queries = {normalize(query): " ".join(query.split()) for query in movie_name.split("*") if query.strip()}
+    if not queries or len(queries) > 10 or any(len(query) > 200 for query in queries.values()):
+        await ctx.send("Provide 1–10 titles separated by *, with up to 200 characters per title.")
         return
 
     added = []
-    for name in names:
-        if await ctx.bot.movies.find_one({"name": name}):
-            await ctx.send(f"⚠️ '{name}' is already in the list.")
-            continue
-
+    for query in queries.values():
         try:
-            async with ctx.bot.session.get(
-                TMDB_SEARCH_URL, params={"api_key": ctx.bot.tmdb_api_key, "query": name}
-            ) as response:
-                response.raise_for_status()
-                results = (await response.json())["results"]
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError):
-            await ctx.send(f"Could not look up '{name}' on TMDB. Please try again later.")
+            record = await resolve_metadata(ctx.bot, query)
+        except MetadataError:
+            await ctx.send(f"Could not look up '{query}' on the metadata source. Please try again later.")
             continue
-
-        movie = {"name": name}
-        if results:
-            match = results[0]
-            movie.update(
-                title=match["title"],
-                release_year=(match.get("release_date") or "????")[:4],
-                rating=match.get("vote_average", 0),
-                tmdb_id=match["id"],
-            )
-        result = await ctx.bot.movies.update_one(
-            {"name": name}, {"$setOnInsert": movie}, upsert=True
-        )
-        if result.upserted_id is None:
-            await ctx.send(f"⚠️ '{name}' is already in the list.")
+        except ValueError as error:
+            await send_chunks(ctx, str(error))
+            continue
+        label = card(record)
+        if await save_title(ctx.bot.movies, record):
+            added.append(label)
         else:
-            added.append(name)
+            await ctx.send(f"'{label}' is already in the list or matches an unresolved legacy entry.")
 
     if added:
         await send_chunks(ctx, f"✅ Added: {', '.join(added)}")
+
 
 @commands.command(name="randommovie")
 async def random_movie(ctx):
@@ -129,7 +183,12 @@ async def list_movies(ctx):
     output = "**Current Movie List:**\n"
     async with ctx.bot.movies.find().sort("name", 1) as cursor:
         async for movie in cursor:
-            line = f"- {movie['name']} ({movie.get('release_year', 'N/A')})\n"
+            label = movie.get("title") or movie.get("name") or "Unknown"
+            key = identity(movie)
+            if SELECTOR.fullmatch(key):
+                line = f"- {card(movie)} · {key}\n"
+            else:
+                line = f"- {label} ({movie.get('release_year') or 'N/A'})\n"
             if len(output) + len(line) > MESSAGE_LIMIT:
                 if output:
                     await ctx.send(output)
@@ -155,7 +214,8 @@ def main():
     )
     # Earlier releases used client[database][collection].movies.
     movies = client[DATABASE_NAME][f"{COLLECTION_NAME}.movies"]
-    MovieBot(client, movies, TMDB_API_KEY).run(DISCORD_BOT_TOKEN)
+    local_catalog = LocalCatalog(os.environ.get("MOVIEBOT_CATALOG"))
+    MovieBot(client, movies, TMDB_API_KEY, local_catalog).run(DISCORD_BOT_TOKEN)
 
 
 if __name__ == "__main__":
