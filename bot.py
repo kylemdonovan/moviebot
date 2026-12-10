@@ -13,6 +13,7 @@ from catalog import (
     identity, normalize, numeric_rating, parse_title, year,
 )
 
+from discovery import search_titles, show_title
 from messages import InputError, MESSAGE_LIMIT, send_chunks
 from recommendations import groupwatch, preferences, recommend, start_here
 from tracking import history, watchlist
@@ -46,7 +47,7 @@ class MovieBot(commands.Bot):
         self.local_catalog = local_catalog or LocalCatalog()
         for command in (
             add_movie, random_movie, list_movies, watchlist, history,
-            preferences, recommend, groupwatch, start_here,
+            preferences, recommend, groupwatch, start_here, search_titles, show_title,
         ):
             self.add_command(command.copy())
 

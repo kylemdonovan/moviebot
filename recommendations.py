@@ -10,7 +10,8 @@ from messages import InputError, send_chunks
 from tracking import state_key, upsert
 
 TASTE_FIELDS = {"genre": 3, "director": 4, "language": 2, "era": 2}
-FILTER_FIELDS = {*TASTE_FIELDS, "runtime", "type", "limit", "diversity", "discovery"}
+CATALOG_FILTERS = {*TASTE_FIELDS, "runtime", "type"}
+FILTER_FIELDS = {*CATALOG_FILTERS, "limit", "diversity", "discovery"}
 
 
 def parse_options(query, allowed):
@@ -25,7 +26,7 @@ def parse_options(query, allowed):
         if not sep or key not in allowed or not value or key in options:
             raise InputError(f"Use each option once as key=value. Options: {', '.join(sorted(allowed))}.")
         options[key] = value
-    for key, lower, upper in (("runtime", 1, 1440), ("limit", 1, 10)):
+    for key, lower, upper in (("runtime", 1, 1440), ("limit", 1, 10), ("page", 1, 999)):
         if key in options:
             value = options[key]
             if not value.isascii() or not value.isdecimal() or len(value) > 4 or not lower <= int(value) <= upper:
@@ -54,6 +55,15 @@ def features(record):
     }
 
 
+def matches_filters(record, tags, options):
+    if any(field in options and options[field] not in tags[field] for field in TASTE_FIELDS):
+        return False
+    duration = positive_int(record.get("runtime"))
+    if "runtime" in options and (duration is None or duration > options["runtime"]):
+        return False
+    return "type" not in options or record.get("media_type", "movie") == options["type"]
+
+
 def preference_score(tags, prefs):
     weights = [weight for field, weight in TASTE_FIELDS.items() if field in prefs]
     matches = [field for field in TASTE_FIELDS if prefs.get(field) in tags[field]]
@@ -70,12 +80,7 @@ def rank(records, profiles, options=None, *, seen=(), familiar_genres=(), saved=
         if key == "name:" or key in seen or key in candidates:
             continue
         tags = features(record)
-        if any(field in options and options[field] not in tags[field] for field in TASTE_FIELDS):
-            continue
-        duration = positive_int(record.get("runtime"))
-        if "runtime" in options and (duration is None or duration > options["runtime"]):
-            continue
-        if "type" in options and record.get("media_type", "movie") != options["type"]:
+        if not matches_filters(record, tags, options):
             continue
 
         votes = [preference_score(tags, profile) for profile in profiles]
@@ -209,7 +214,7 @@ async def start_here(ctx):
     """Get started with MovieBot."""
     await ctx.send(
         "Use !addmovie <title> to save a title to the shared list. If asked to choose, "
-        "repeat the command with the catalog ID. Use !listmovies or !randommovie to explore.\n"
+        "repeat the command with the catalog ID. Use !search or !randommovie to explore.\n"
         "DM me for !watchlist, !history, !preferences and !recommend. "
         "For a group pick, try !groupwatch genre=drama | genre=comedy. Type !help for command details."
     )
