@@ -13,8 +13,10 @@ from catalog import (
     identity, normalize, parse_title,
 )
 
+from messages import MESSAGE_LIMIT, send_chunks
+from tracking import history, watchlist
+
 LOGGER = logging.getLogger(__name__)
-MESSAGE_LIMIT = 2000
 
 
 def capitalize_movie_name(movie_name):
@@ -27,7 +29,7 @@ def capitalize_movie_name(movie_name):
 
 
 class MovieBot(commands.Bot):
-    def __init__(self, mongo_client, movies, tmdb_api_key, local_catalog=None):
+    def __init__(self, mongo_client, movies, tmdb_api_key, local_catalog=None, personal=None):
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(
@@ -37,10 +39,11 @@ class MovieBot(commands.Bot):
         )
         self.mongo_client = mongo_client
         self.movies = movies
+        self.personal = personal
         self.tmdb_api_key = tmdb_api_key
         self.session = None
         self.local_catalog = local_catalog or LocalCatalog()
-        for command in (add_movie, random_movie, list_movies):
+        for command in (add_movie, random_movie, list_movies, watchlist, history):
             self.add_command(command.copy())
 
     async def setup_hook(self):
@@ -60,8 +63,14 @@ class MovieBot(commands.Bot):
         LOGGER.info("Logged in as %s", self.user)
 
     async def on_command_error(self, ctx, error):
-        if isinstance(error, commands.MissingRequiredArgument) and ctx.command.name == "addmovie":
-            await ctx.send("Usage: !addmovie <title> or !addmovie <title> * <title>")
+        if isinstance(error, commands.PrivateMessageOnly):
+            await ctx.send("Send me a direct message to use that personal command.")
+        elif isinstance(error, commands.CommandNotFound):
+            await ctx.send("I don't recognize that command. Try !help or !start.")
+        elif isinstance(error, commands.UserInputError):
+            await ctx.send(f"Check the command arguments with !help {ctx.command.qualified_name}.")
+        elif isinstance(getattr(error, "original", None), ValueError):
+            await send_chunks(ctx, str(error.original))
         elif isinstance(getattr(error, "original", None), PyMongoError):
             LOGGER.warning("Movie database operation failed: %s", type(error.original).__name__)
             await ctx.send("The movie database is unavailable. Please try again later.")
@@ -200,11 +209,6 @@ async def list_movies(ctx):
     if output:
         await ctx.send(output)
 
-async def send_chunks(ctx, message):
-    for start in range(0, len(message), MESSAGE_LIMIT):
-        await ctx.send(message[start:start + MESSAGE_LIMIT])
-
-
 def main():
     from config import COLLECTION_NAME, DATABASE_NAME, DISCORD_BOT_TOKEN, MONGODB_URI, TMDB_API_KEY
 
@@ -215,7 +219,8 @@ def main():
     # Earlier releases used client[database][collection].movies.
     movies = client[DATABASE_NAME][f"{COLLECTION_NAME}.movies"]
     local_catalog = LocalCatalog(os.environ.get("MOVIEBOT_CATALOG"))
-    MovieBot(client, movies, TMDB_API_KEY, local_catalog).run(DISCORD_BOT_TOKEN)
+    personal = client[DATABASE_NAME][f"{COLLECTION_NAME}.personal"]
+    MovieBot(client, movies, TMDB_API_KEY, local_catalog, personal).run(DISCORD_BOT_TOKEN)
 
 
 if __name__ == "__main__":
