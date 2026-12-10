@@ -8,6 +8,8 @@ from pathlib import Path
 
 import aiohttp
 
+from messages import InputError
+
 TMDB_API = "https://api.themoviedb.org/3"
 SELECTOR = re.compile(r"(tmdb|local):(movie|tv):([1-9][0-9]{0,11})")
 TITLE_QUERY = re.compile(r"(.+?)(?:\s+\(([0-9]{4})\))?(?:\s+\[(movie|tv)\])?", re.I)
@@ -62,13 +64,16 @@ def identity(doc):
         return key
     if positive_int(doc.get("tmdb_id")):
         return f"tmdb:movie:{doc['tmdb_id']}"
-    return f"name:{normalize(text(doc.get('name'), text(doc.get('title'))))}"
+    for label in (doc.get("name"), doc.get("title")):
+        if isinstance(label, str) and normalize(label):
+            return f"name:{normalize(label)}"
+    return "name:"
 
 
 def parse_title(query):
     match = TITLE_QUERY.fullmatch(query.strip())
     if not match:
-        raise ValueError("Provide a title, optionally followed by (year) and [movie] or [tv].")
+        raise InputError("Provide a title, optionally followed by (year) and [movie] or [tv].")
     title, release_year, kind = match.groups()
     return title, year(release_year), kind.lower() if kind else None
 

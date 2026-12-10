@@ -83,7 +83,7 @@ class MovieBotTests(unittest.IsolatedAsyncioTestCase):
         self.bot.session.get.assert_not_called()
         self.assertEqual(self.ctx.send.await_count, 2)
 
-    async def test_existing_movie_skips_tmdb_and_write(self):
+    async def test_existing_movie_skips_write(self):
         self.movies.find_one.return_value = {"name": "Movie"}
         await self.invoke("addmovie", movie_name="movie")
         self.movies.update_one.assert_not_awaited()

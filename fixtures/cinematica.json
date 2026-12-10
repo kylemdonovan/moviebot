@@ -1,0 +1,9 @@
+[
+  {"catalog_id":"local:movie:1","title":"Signal at Dawn","aliases":["Dawn Signal"],"release_year":1994,"genres":["Drama"],"directors":["Sam Ito"],"language":"en","runtime":104,"rating":8.7},
+  {"catalog_id":"local:movie:2","title":"Signal at Dawn","release_year":2024,"genres":["Thriller"],"directors":["Imani Wu"],"language":"es","runtime":112,"rating":7.7},
+  {"catalog_id":"local:tv:1","title":"Signal at Dawn","release_year":2024,"genres":["Drama","Mystery"],"directors":["Sam Ito"],"language":"en","runtime":44,"rating":8.0},
+  {"catalog_id":"local:movie:3","title":"Paper Kites","release_year":2012,"genres":["Drama","Comedy"],"directors":["Ola Rivera"],"language":"es","runtime":97,"rating":8.1},
+  {"catalog_id":"local:movie:4","title":"Bridge of Mists","release_year":2008,"genres":["Animation"],"directors":["Lina Park"],"language":"ko","runtime":88,"rating":8.9},
+  {"catalog_id":"local:movie:5","title":"The Lantern Index","release_year":1997,"genres":["Drama"],"directors":["Sam Ito"],"language":"en","runtime":101,"rating":8.3},
+  {"catalog_id":"local:tv:2","title":"Blue Meridian","release_year":2021,"genres":["Documentary"],"language":"pt","rating":7.4}
+]

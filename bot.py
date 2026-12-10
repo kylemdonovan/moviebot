@@ -10,10 +10,10 @@ from pymongo.server_api import ServerApi
 
 from catalog import (
     LocalCatalog, MetadataError, SELECTOR, TMDBCatalog, card, exact_matches,
-    identity, normalize, parse_title,
+    identity, normalize, numeric_rating, parse_title, year,
 )
 
-from messages import MESSAGE_LIMIT, send_chunks
+from messages import InputError, MESSAGE_LIMIT, send_chunks
 from recommendations import groupwatch, preferences, recommend, start_here
 from tracking import history, watchlist
 
@@ -73,7 +73,7 @@ class MovieBot(commands.Bot):
             await ctx.send("I don't recognize that command. Try !help or !start.")
         elif isinstance(error, commands.UserInputError):
             await ctx.send(f"Check the command arguments with !help {ctx.command.qualified_name}.")
-        elif isinstance(getattr(error, "original", None), ValueError):
+        elif isinstance(getattr(error, "original", None), InputError):
             await send_chunks(ctx, str(error.original))
         elif isinstance(getattr(error, "original", None), PyMongoError):
             LOGGER.warning("Movie database operation failed: %s", type(error.original).__name__)
@@ -87,14 +87,14 @@ async def resolve_metadata(bot, query):
     if SELECTOR.fullmatch(query):
         provider = providers[query.split(":")[0]]
         if provider is None:
-            raise ValueError("That metadata source is disabled.")
+            raise InputError("That metadata source is disabled.")
         record = await provider.details(query)
         if record is None:
-            raise ValueError(f"No title found for {query}.")
+            raise InputError(f"No title found for {query}.")
         return record
 
     if query.casefold().startswith(("tmdb:", "local:")):
-        raise ValueError("Use a catalog ID like tmdb:movie:123 or local:tv:1.")
+        raise InputError("Use a catalog ID like tmdb:movie:123 or local:tv:1.")
 
     title, release_year, kind = parse_title(query)
     candidates = {}
@@ -116,9 +116,9 @@ async def resolve_metadata(bot, query):
     if candidates or not complete:
         choices = matches or [row for row, _ in candidates.values()]
         listing = "\n".join(f"- {card(row)} · {identity(row)}" for row in choices[:8])
-        raise ValueError(f"Please choose a catalog ID or narrow the title with (year) [movie/tv].\n{listing}".strip())
+        raise InputError(f"Please choose a catalog ID or narrow the title with (year) [movie/tv].\n{listing}".strip())
     if release_year or kind:
-        raise ValueError("No verified match. Check the title, year or media type.")
+        raise InputError("No verified match. Check the title, year or media type.")
     return {"name": capitalize_movie_name(title), "media_type": "movie"}
 
 
@@ -162,7 +162,7 @@ async def add_movie(ctx, *, movie_name: str):
         except MetadataError:
             await ctx.send(f"Could not look up '{query}' on the metadata source. Please try again later.")
             continue
-        except ValueError as error:
+        except InputError as error:
             await send_chunks(ctx, str(error))
             continue
         label = card(record)
@@ -184,10 +184,11 @@ async def random_movie(ctx):
         await ctx.send("The list is empty!")
         return
 
-    await ctx.send(
-        f"🎬 **Random Pick:** {movie.get('title') or movie.get('name', 'Unknown')}\n"
-        f"🗓️ Year: {movie.get('release_year', 'N/A')}\n"
-        f"⭐ Rating: {movie.get('rating', 'N/A')}"
+    rating = numeric_rating(movie.get("rating"))
+    await send_chunks(
+        ctx, f"🎬 **Random Pick:** {movie.get('title') or movie.get('name', 'Unknown')}\n"
+        f"🗓️ Year: {year(movie.get('release_year')) or 'N/A'}\n"
+        f"⭐ Rating: {rating if rating is not None else 'N/A'}"
     )
 
 @commands.command(name="listmovies")
@@ -217,12 +218,12 @@ def main():
     from config import COLLECTION_NAME, DATABASE_NAME, DISCORD_BOT_TOKEN, MONGODB_URI, TMDB_API_KEY
 
     logging.basicConfig(level=logging.INFO)
+    local_catalog = LocalCatalog(os.environ.get("MOVIEBOT_CATALOG"))
     client = AsyncMongoClient(
         MONGODB_URI, server_api=ServerApi("1"), serverSelectionTimeoutMS=5000
     )
     # Earlier releases used client[database][collection].movies.
     movies = client[DATABASE_NAME][f"{COLLECTION_NAME}.movies"]
-    local_catalog = LocalCatalog(os.environ.get("MOVIEBOT_CATALOG"))
     personal = client[DATABASE_NAME][f"{COLLECTION_NAME}.personal"]
     MovieBot(client, movies, TMDB_API_KEY, local_catalog, personal).run(DISCORD_BOT_TOKEN)
 

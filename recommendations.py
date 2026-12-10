@@ -6,7 +6,7 @@ from collections import Counter
 from discord.ext import commands
 
 from catalog import SELECTOR, card, identity, normalize, numeric_rating, positive_int, strings, text, year
-from messages import send_chunks
+from messages import InputError, send_chunks
 from tracking import state_key, upsert
 
 TASTE_FIELDS = {"genre": 3, "director": 4, "language": 2, "era": 2}
@@ -17,30 +17,30 @@ def parse_options(query, allowed):
     try:
         tokens = shlex.split(query)
     except ValueError as error:
-        raise ValueError("Close any quotes around values with spaces.") from error
+        raise InputError("Close any quotes around values with spaces.") from error
     options = {}
     for token in tokens:
         key, sep, value = token.partition("=")
         key, value = normalize(key), normalize(value)
         if not sep or key not in allowed or not value or key in options:
-            raise ValueError(f"Use each option once as key=value. Options: {', '.join(sorted(allowed))}.")
+            raise InputError(f"Use each option once as key=value. Options: {', '.join(sorted(allowed))}.")
         options[key] = value
     for key, lower, upper in (("runtime", 1, 1440), ("limit", 1, 10)):
         if key in options:
             value = options[key]
             if not value.isascii() or not value.isdecimal() or len(value) > 4 or not lower <= int(value) <= upper:
-                raise ValueError(f"{key} must be a whole number from {lower} to {upper}.")
+                raise InputError(f"{key} must be a whole number from {lower} to {upper}.")
             options[key] = int(value)
     if "era" in options:
         value = options["era"].removesuffix("s")
         if len(value) != 4 or year(value) is None or not value.endswith("0"):
-            raise ValueError("Use a decade such as era=1990s.")
+            raise InputError("Use a decade such as era=1990s.")
         options["era"] = value
     if "type" in options and options["type"] not in {"movie", "tv"}:
-        raise ValueError("Use type=movie or type=tv.")
+        raise InputError("Use type=movie or type=tv.")
     for key in ("diversity", "discovery"):
         if key in options and options[key] not in {"on", "off"}:
-            raise ValueError(f"Use {key}=on or {key}=off.")
+            raise InputError(f"Use {key}=on or {key}=off.")
     return options
 
 
@@ -157,7 +157,7 @@ async def preferences(ctx, *, query: str = ""):
     else:
         options = parse_options(query, TASTE_FIELDS)
         if not options:
-            raise ValueError("Supply at least one preference or use !preferences clear.")
+            raise InputError("Supply at least one preference or use !preferences clear.")
         await upsert(collection, key, {"$set": {"owner": owner, "bucket": "preferences", "options": options}})
         await ctx.send("Saved your preferences. Try !recommend.")
 
@@ -195,10 +195,10 @@ async def groupwatch(ctx, *, query: str):
     ballot_text, _, filter_text = query.partition(" -- ")
     ballots = ballot_text.split("|")
     if not 2 <= len(ballots) <= 8:
-        raise ValueError("Example: !groupwatch genre=drama | genre=comedy -- runtime=110 diversity=on")
+        raise InputError("Example: !groupwatch genre=drama | genre=comedy -- runtime=110 diversity=on")
     profiles = [parse_options(ballot, TASTE_FIELDS) for ballot in ballots]
     if any(not profile for profile in profiles):
-        raise ValueError("Add at least one preference to each ballot.")
+        raise InputError("Add at least one preference to each ballot.")
     options = parse_options(filter_text, FILTER_FIELDS)
     familiar = {profile["genre"] for profile in profiles if "genre" in profile}
     await show(ctx, rank(await catalog_rows(ctx.bot), profiles, options, familiar_genres=familiar))

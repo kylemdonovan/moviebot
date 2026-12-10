@@ -6,7 +6,7 @@ from discord.ext import commands
 from pymongo.errors import DuplicateKeyError
 
 from catalog import SELECTOR, card, exact_matches, identity, parse_title
-from messages import send_chunks
+from messages import InputError, send_chunks
 
 
 def state_key(owner, bucket, key=""):
@@ -25,7 +25,7 @@ async def upsert(collection, key, update):
 
 async def saved_title(ctx, query):
     if len(query) > 200:
-        raise ValueError("Use a title of up to 200 characters or a catalog ID.")
+        raise InputError("Use a title of up to 200 characters or a catalog ID.")
     local = ctx.bot.local_catalog
     if SELECTOR.fullmatch(query):
         filters = [{"catalog_id": query}]
@@ -44,8 +44,8 @@ async def saved_title(ctx, query):
             return matches[0]
         if matches:
             choices = "\n".join(f"- {card(row)} · {identity(row)}" for row in matches[:6])
-            raise ValueError(f"Choose a catalog ID or add the year and type.\n{choices}")
-    raise ValueError("Title not found. Check !listmovies or add it with !addmovie first.")
+            raise InputError(f"Choose a catalog ID or add the year and type.\n{choices}")
+    raise InputError("Title not found. Check !listmovies or add it with !addmovie first.")
 
 
 async def modify(ctx, bucket, action, query):
@@ -71,7 +71,7 @@ async def modify(ctx, bucket, action, query):
         return
 
     if action not in {"add", "remove"} or not query:
-        raise ValueError(f"Usage: !{bucket} list, !{bucket} add <title>, or !{bucket} remove <title>.")
+        raise InputError(f"Usage: !{bucket} list, !{bucket} add <title>, or !{bucket} remove <title>.")
     if action == "remove":
         # Use the stored snapshot so a removed catalog title remains removable.
         async with collection.find({"owner": owner, "bucket": bucket}) as cursor:
@@ -82,7 +82,7 @@ async def modify(ctx, bucket, action, query):
             keys = {identity(row) for row in exact_matches((doc["title"] for doc in rows), *parse_title(query))}
             matches = [row for row in rows if identity(row["title"]) in keys]
         if len(matches) > 1:
-            raise ValueError(f"Several entries match. Use the year and type or a catalog ID from !{bucket} list.")
+            raise InputError(f"Several entries match. Use the year and type or a catalog ID from !{bucket} list.")
         if not matches:
             await ctx.send(f"That title is absent from your {bucket}.")
             return
