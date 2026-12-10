@@ -18,6 +18,8 @@ from bot import MovieBot, save_title
 from catalog import LocalCatalog
 from catalog_audit import review
 from demo import FIXTURES
+from messages import InputError
+from movie_night import close_poll, open_poll, record_vote
 
 
 @unittest.skipUnless(os.environ.get("MOVIEBOT_TEST_MONGOD"), "set MOVIEBOT_TEST_MONGOD to a local mongod executable")
@@ -65,7 +67,8 @@ class MongoIntegration(unittest.IsolatedAsyncioTestCase):
         client = await self.connect(port)
         movies, personal = client.cinematica.movies, client.cinematica.personal
         catalog = LocalCatalog(FIXTURES)
-        bot = MovieBot(client, movies, None, catalog, personal)
+        nights = client.cinematica.nights
+        bot = MovieBot(client, movies, None, catalog, personal, nights)
         first = catalog.records["local:movie:1"]
         alternate = {**first, "title": "Dawn Signal"}
         adds = await asyncio.gather(*(save_title(movies, row) for row in [first, alternate] * 8))
@@ -85,11 +88,51 @@ class MongoIntegration(unittest.IsolatedAsyncioTestCase):
         await history(ctx, "rate", query="5 local:movie:1")
         await history(ctx, "add", query="local:movie:1")
         await bot.get_command("preferences")(ctx, query='director="Sam Ito"')
+        host = SimpleNamespace(
+            bot=bot, channel=SimpleNamespace(id=100), author=SimpleNamespace(id=10),
+            send=AsyncMock(), permissions=SimpleNamespace(manage_messages=False),
+        )
+        night = bot.get_command("movienight")
+        await night(host, "suggest", query="genre=drama | genre=comedy -- limit=2")
+        active = await nights.find_one({"_id": "100"})
+        self.assertIn("Paper Kites", active["choices"][0])
+        buttons = host.send.await_args.kwargs["view"].children
+        self.assertEqual(len(buttons), 2)
+        with self.assertRaisesRegex(InputError, "already has a poll"):
+            await open_poll(nights, "100", "20", [first, catalog.records["local:tv:1"]])
+        await asyncio.gather(*(
+            record_vote(nights, "100", active["token"], str(voter), 1)
+            for voter in range(20, 30)
+        ))
+        await record_vote(nights, "100", active["token"], "20", 2)
+        self.assertFalse(await record_vote(nights, "100", active["token"], "20", 3))
+        self.assertFalse(await record_vote(nights, "200", active["token"], "20", 2))
         await bot.close()
         self.stop_server()
 
         reopened = await self.connect_after_restart(binary, data, port)
-        bot = MovieBot(reopened, reopened.cinematica.movies, None, catalog, reopened.cinematica.personal)
+        nights = reopened.cinematica.nights
+        bot = MovieBot(reopened, reopened.cinematica.movies, None, catalog, reopened.cinematica.personal, nights)
+        host.bot = bot
+        night = bot.get_command("movienight")
+        outsider = SimpleNamespace(**{**vars(host), "author": SimpleNamespace(id=20)})
+        with self.assertRaisesRegex(InputError, "Only the host"):
+            await night(outsider, "close")
+        await night(host, "status")
+        self.assertEqual(host.send.await_args.kwargs["view"].children[0].token, active["token"])
+        await night(host, "close")
+        self.assertIn("Winner · Paper Kites", host.send.await_args.args[0])
+        closed = await nights.find_one({"_id": "100"})
+        self.assertEqual(closed["counts"], [9, 1])
+        self.assertNotIn("votes", closed)
+        await night(host, "open", query="local:movie:1 | local:tv:1")
+        self.assertFalse(await record_vote(nights, "100", active["token"], "20", 2))
+        latest = await nights.find_one({"_id": "100"})
+        result, *accepted = await asyncio.gather(
+            close_poll(nights, latest),
+            *(record_vote(nights, "100", latest["token"], str(voter), 2) for voter in range(20, 30)),
+        )
+        self.assertEqual(result["counts"], [0, sum(accepted)])
         ctx.bot = bot
         await bot.get_command("recommend")(ctx, query="limit=1")
         recommendation = ctx.send.await_args.args[0]

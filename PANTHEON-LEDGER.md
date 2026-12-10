@@ -21,3 +21,9 @@
 - Added `!search` with title and alias matching, shared metadata filters, and pagination. Added `!title` for runtime, language, credits, and catalog rating details.
 - Added optional 1–5 ratings on existing private viewing-history entries. Private recommendations use genre and director feedback as a bounded score adjustment and explain its effect. Each request can disable that signal with `feedback=off`.
 - Verified 30 local tests, including rating persistence through a MongoDB Community Server 8.0.18 restart, owner isolation, clearing ratings, and synthetic ranking evaluations. The offline demo, compile, and Git whitespace checks passed.
+
+## 2026-12-10 · Movie-night voting
+
+- Added channel polls from an explicit catalog shortlist or existing group recommendations. Registered persistent Discord buttons, a command fallback, and host or moderator close.
+- Added one MongoDB record per channel. Vote changes replace the member's previous choice. Closing atomically tallies the votes and removes member choices. Poll tokens reject stale buttons after a new poll starts.
+- Qualified 32 local tests with temporary MongoDB Community 8.0.18, including concurrent votes and closing, restart recovery, stale buttons, ties and no-vote results. Live Discord button delivery still requires a private test server.

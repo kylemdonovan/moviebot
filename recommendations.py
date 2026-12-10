@@ -234,19 +234,24 @@ async def recommend(ctx, *, query: str = ""):
     ))
 
 
-@commands.command()
-async def groupwatch(ctx, *, query: str):
-    """Rank titles for 2–8 opt-in ballots separated by |. Add shared filters after --."""
+async def group_picks(bot, query, *, max_choices=10):
     ballot_text, _, filter_text = query.partition(" -- ")
     ballots = ballot_text.split("|")
     if not 2 <= len(ballots) <= 8:
-        raise InputError("Example: !groupwatch genre=drama | genre=comedy -- runtime=110 diversity=on")
+        raise InputError("Provide 2–8 ballots, such as genre=drama | genre=comedy -- runtime=110 diversity=on.")
     profiles = [parse_options(ballot, TASTE_FIELDS) for ballot in ballots]
     if any(not profile for profile in profiles):
         raise InputError("Add at least one preference to each ballot.")
     options = parse_options(filter_text, FILTER_FIELDS)
+    options["limit"] = min(options.get("limit", 5), max_choices)
     familiar = {profile["genre"] for profile in profiles if "genre" in profile}
-    await show(ctx, rank(await catalog_rows(ctx.bot), profiles, options, familiar_genres=familiar))
+    return rank(await catalog_rows(bot), profiles, options, familiar_genres=familiar)
+
+
+@commands.command()
+async def groupwatch(ctx, *, query: str):
+    """Rank titles for 2–8 opt-in ballots separated by |. Add shared filters after --."""
+    await show(ctx, await group_picks(ctx.bot, query))
 
 
 @commands.command(name="start")
@@ -256,5 +261,5 @@ async def start_here(ctx):
         "Use !addmovie <title> to save a title to the shared list. If asked to choose, "
         "repeat the command with the catalog ID. Use !search or !randommovie to explore.\n"
         "DM me for !watchlist, !history, !preferences and !recommend. "
-        "For a group pick, try !groupwatch genre=drama | genre=comedy. Type !help for command details."
+        "For a group pick, use !groupwatch or open a vote with !movienight. Type !help for command details."
     )

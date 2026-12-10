@@ -15,6 +15,7 @@ from catalog import (
 
 from discovery import search_titles, show_title
 from messages import InputError, MESSAGE_LIMIT, send_chunks
+from movie_night import MovieNightButton, movie_night
 from recommendations import groupwatch, preferences, recommend, start_here
 from tracking import history, watchlist
 
@@ -31,7 +32,7 @@ def capitalize_movie_name(movie_name):
 
 
 class MovieBot(commands.Bot):
-    def __init__(self, mongo_client, movies, tmdb_api_key, local_catalog=None, personal=None):
+    def __init__(self, mongo_client, movies, tmdb_api_key, local_catalog=None, personal=None, nights=None):
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(
@@ -42,16 +43,18 @@ class MovieBot(commands.Bot):
         self.mongo_client = mongo_client
         self.movies = movies
         self.personal = personal
+        self.nights = nights
         self.tmdb_api_key = tmdb_api_key
         self.session = None
         self.local_catalog = local_catalog or LocalCatalog()
         for command in (
             add_movie, random_movie, list_movies, watchlist, history,
-            preferences, recommend, groupwatch, start_here, search_titles, show_title,
+            preferences, recommend, groupwatch, start_here, search_titles, show_title, movie_night,
         ):
             self.add_command(command.copy())
 
     async def setup_hook(self):
+        self.add_dynamic_items(MovieNightButton)
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
 
     async def close(self):
@@ -70,6 +73,8 @@ class MovieBot(commands.Bot):
     async def on_command_error(self, ctx, error):
         if isinstance(error, commands.PrivateMessageOnly):
             await ctx.send("Send me a direct message to use that personal command.")
+        elif isinstance(error, commands.NoPrivateMessage):
+            await ctx.send("Use that command in a server channel.")
         elif isinstance(error, commands.CommandNotFound):
             await ctx.send("I don't recognize that command. Try !help or !start.")
         elif isinstance(error, commands.UserInputError):
@@ -226,7 +231,8 @@ def main():
     # Earlier releases used client[database][collection].movies.
     movies = client[DATABASE_NAME][f"{COLLECTION_NAME}.movies"]
     personal = client[DATABASE_NAME][f"{COLLECTION_NAME}.personal"]
-    MovieBot(client, movies, TMDB_API_KEY, local_catalog, personal).run(DISCORD_BOT_TOKEN)
+    nights = client[DATABASE_NAME][f"{COLLECTION_NAME}.nights"]
+    MovieBot(client, movies, TMDB_API_KEY, local_catalog, personal, nights).run(DISCORD_BOT_TOKEN)
 
 
 if __name__ == "__main__":

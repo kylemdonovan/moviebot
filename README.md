@@ -33,7 +33,7 @@ cp config.example.py config.py
 MOVIEBOT_CATALOG=fixtures/cinematica.json python bot.py
 ```
 
-The configured database uses `<COLLECTION_NAME>.movies` for the shared catalog and `<COLLECTION_NAME>.personal` for Discord user IDs, title snapshots, preferences, viewing dates, and user-supplied viewing ratings. Servers served by the same instance share the catalog. Restrict access to the bot's channels accordingly. Personal commands run in DMs and use the caller's Discord ID. Group ballots use the preferences supplied in the command and are never written to MongoDB by MovieBot.
+The configured database uses `<COLLECTION_NAME>.movies` for the shared catalog and `<COLLECTION_NAME>.personal` for Discord user IDs, title snapshots, preferences, viewing dates, and user-supplied viewing ratings. Servers served by the same instance share the catalog. Restrict access to the bot's channels accordingly. Personal commands run in DMs and use the caller's Discord ID. Group preference ballots use the values supplied in the command. Movie-night votes use the channel's `<COLLECTION_NAME>.nights` record.
 
 For TMDB, get a v3 key from [TMDB settings](https://www.themoviedb.org/settings/api) and follow TMDB's [API terms and attribution guidance](https://developer.themoviedb.org/docs/faq). This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata covers titles, years, genres, directors where provided, original language, runtime, and ratings. MovieBot makes no claims about streaming availability. To see the real lookup end to end, set a key and test `!addmovie Alien (1979) [movie]` in a private test channel. The local fixture schema uses source IDs such as `local:tv:1`. Keep those IDs stable when editing metadata.
 
@@ -59,17 +59,30 @@ Quotes preserve spaces in option values. Recommendation filters are `genre`, `di
 
 With no metadata match, a plain `!addmovie` title is saved as a name-only movie. Incomplete or ambiguous matches prompt for a choice. To resolve a title when a metadata provider is unavailable, use an ID from an enabled source. Names alone cannot safely resolve old entries with conflicting metadata.
 
+## Movie-night voting
+
+Run one poll at a time in a server channel. Open a poll with two to five catalog titles or IDs, or let group recommendations create the shortlist.
+
+```text
+!movienight open local:movie:1 | local:tv:1 | local:movie:3
+!movienight suggest genre=drama | genre=comedy -- runtime=110 limit=3
+```
+
+Choose a **Vote** button. Choosing again replaces your earlier vote. Buttons acknowledge votes privately, and `!movienight vote 2` is available as a channel command. Use `!movienight status` to show the current poll or latest result. The host or someone with **Manage Messages** uses `!movienight close` to announce the winner, a tie, or a no-vote result. Polls stay open until closed.
+
+Polls and active votes survive a restart. MovieBot stores the host ID, shortlist, and one choice per voter while voting is open. Closing saves aggregate totals and removes the voter IDs and choices. Opening another poll replaces the previous result in MongoDB.
+
 ## Existing data, duplicate review, and recovery
 
 New catalog writes use MongoDB's unique `_id` with a source, media type, and provider ID, or a normalized key for name-only entries. This keeps repeated and concurrent adds of the same identity in one document. Remakes and TV series can have the same display name. Existing entries remain readable with their original IDs. A recognized unresolved name-only entry blocks a matching verified addition until reviewed. Source IDs belong to their own provider, so a title represented independently in both a custom catalog and TMDB may require reconciliation.
 
-Before replacing an earlier deployment, stop its writers, back up both collections to a trusted local destination with MongoDB Database Tools, and test restoring to a separate database. With a read-only account, use the audit below. Its proposed retained IDs prefer a canonical `_id`, then metadata completeness, with the ID breaking ties. Review every conflict and preserve missing or differing fields before approval. Keep the report local if it contains private catalog details.
+Before replacing an earlier deployment, stop its writers, back up the bot collections to a trusted local destination with MongoDB Database Tools, and test restoring to a separate database. With a read-only account, use the audit below. Its proposed retained IDs prefer a canonical `_id`, then metadata completeness, with the ID breaking ties. Review every conflict and preserve missing or differing fields before approval. Keep the report local if it contains private catalog details.
 
 ```sh
 python catalog_audit.py --database moviebot --collection watchlist
 ```
 
-For example, with writes paused, these commands create a compressed backup of the bot database and restore the two collections into a fresh database for rehearsal. Configure MongoDB Database Tools authentication through a protected local tools config file. The restore command assumes the example database and collection names.
+For example, with writes paused, these commands create a compressed backup of the bot database and restore the bot collections into a fresh database for rehearsal. Configure MongoDB Database Tools authentication through a protected local tools config file. The restore command assumes the example database and collection names.
 
 ```sh
 mongodump --config /path/to/tools-config.yml --db moviebot --archive=moviebot-backup.gz --gzip
