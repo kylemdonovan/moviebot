@@ -1,6 +1,7 @@
 """Channel-scoped movie-night polls with persistent Discord buttons."""
 
 import logging
+from collections import Counter
 from uuid import uuid4
 
 import discord
@@ -10,13 +11,13 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from catalog import SELECTOR, card, identity
 from messages import InputError, send_chunks
-from recommendations import group_picks
+from recommendations import catalog_rows, features, group_picks, rank
 from tracking import saved_title
 
 LOGGER = logging.getLogger(__name__)
 MAX_CHOICES = 5
 USAGE = (
-    "Use `!movienight open <title> | <title>` or "
+    "Use `!movienight` for the button menu. Use `!movienight open <title> | <title>` or "
     "`!movienight suggest genre=drama | genre=comedy` to start a vote. "
     "Use `!movienight status` to show the poll and `!movienight close` to tally it."
 )
@@ -103,12 +104,173 @@ class MovieNightButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.followup.send(message, ephemeral=True)
 
 
+class MovieNightSetupButton(discord.ui.DynamicItem[discord.ui.Button],
+                            template=r"movie-night:start"):
+    def __init__(self):
+        super().__init__(discord.ui.Button(
+            label="Plan a movie night", style=discord.ButtonStyle.primary,
+            custom_id="movie-night:start",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls()
+
+    async def callback(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            rows = await catalog_rows(interaction.client)
+        except PyMongoError as error:
+            LOGGER.warning("Movie night setup failed: %s", type(error).__name__)
+            await interaction.edit_original_response(content="The movie database is unavailable. Please try again later.")
+            return
+        if len({identity(row) for row in rows} - {"name:"}) < 2:
+            await interaction.edit_original_response(content="Add at least two catalog titles before starting a poll.")
+            return
+        await interaction.edit_original_response(
+            content=(
+                "**Plan a movie night**\n"
+                "Choose the group's favorite genres, a runtime cap, and the number of picks. "
+                "With no genre selected, picks come from the whole catalog."
+            ),
+            view=MovieNightPlanner(rows),
+        )
+
+
+class PlannerSelect(discord.ui.Select):
+    def __init__(self, setting, **kwargs):
+        super().__init__(**kwargs)
+        self.setting = setting
+
+    async def callback(self, interaction):
+        for option in self.options:
+            option.default = option.value in self.values
+        await interaction.response.edit_message(view=self.view)
+
+
+class MovieNightPlanner(discord.ui.View):
+    def __init__(self, rows):
+        super().__init__(timeout=600)
+        counts = Counter(genre for row in rows for genre in features(row)["genre"])
+        genres = sorted(counts, key=lambda genre: (-counts[genre], genre))[:25]
+        if genres:
+            self.add_item(PlannerSelect(
+                "genres", row=0, placeholder="Preferred genres (optional)",
+                min_values=0, max_values=min(8, len(genres)),
+                options=[
+                    discord.SelectOption(label=genre.title()[:100], value=str(index))
+                    for index, genre in enumerate(genres)
+                ],
+            ))
+        self.genres = genres
+        self.add_item(PlannerSelect(
+            "runtime", row=1, placeholder="Maximum runtime",
+            options=[discord.SelectOption(label="Any runtime", value="any", default=True)]
+            + [discord.SelectOption(label=f"{minutes} minutes", value=str(minutes))
+               for minutes in (60, 90, 110, 120, 150)],
+        ))
+        self.add_item(PlannerSelect(
+            "limit", row=2, placeholder="Number of picks",
+            options=[discord.SelectOption(label=f"{number} picks", value=str(number), default=number == 3)
+                     for number in range(2, MAX_CHOICES + 1)],
+        ))
+
+    def selections(self):
+        profiles = []
+        options = {}
+        for item in self.children:
+            if not isinstance(item, PlannerSelect):
+                continue
+            values = [option.value for option in item.options if option.default]
+            if item.setting == "genres":
+                profiles = [{"genre": self.genres[int(value)]} for value in values]
+            elif values and values[0] != "any":
+                options[item.setting] = int(values[0])
+        return profiles, options
+
+    @discord.ui.button(label="Post voting poll", style=discord.ButtonStyle.primary, row=3)
+    async def post(self, interaction, button):
+        profiles, options = self.selections()
+        await interaction.response.defer()
+        try:
+            rows = await catalog_rows(interaction.client)
+            picks = rank(rows, profiles, options)
+            poll = await open_poll(
+                interaction.client.nights, str(interaction.channel_id),
+                str(interaction.user.id), [row for row, _ in picks],
+            )
+        except InputError as error:
+            await interaction.followup.send(str(error), ephemeral=True)
+            return
+        except PyMongoError as error:
+            LOGGER.warning("Movie night creation failed: %s", type(error).__name__)
+            await interaction.followup.send("The movie database is unavailable. Please try again later.", ephemeral=True)
+            return
+        try:
+            await show_poll(interaction.channel, poll)
+        except discord.HTTPException:
+            await interaction.edit_original_response(
+                content="The poll was saved but could not be posted. Use !movienight status to show it.", view=None,
+            )
+        else:
+            await interaction.edit_original_response(content="The voting poll is posted in this channel.", view=None)
+        self.stop()
+
+
+async def finish_poll(collection, poll, user, can_moderate):
+    if poll["host"] != user and not can_moderate:
+        raise InputError("Only the host or someone with Manage Messages can close this poll.")
+    if not poll["open"]:
+        return poll
+    closed = await close_poll(collection, poll)
+    if closed is None:
+        raise InputError("This poll has already closed. Use !movienight status for the result.")
+    return closed
+
+
+class MovieNightCloseButton(discord.ui.DynamicItem[discord.ui.Button],
+                            template=r"movie-night:close:(?P<token>[0-9a-f]{32})"):
+    def __init__(self, token):
+        super().__init__(discord.ui.Button(
+            label="Close voting", style=discord.ButtonStyle.secondary,
+            custom_id=f"movie-night:close:{token}",
+        ), row=1)
+        self.token = token
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["token"])
+
+    async def callback(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        collection = interaction.client.nights
+        try:
+            poll = await collection.find_one({"_id": str(interaction.channel_id), "token": self.token, "open": True})
+            if poll is None:
+                raise InputError("This poll has closed or been replaced.")
+            result = await finish_poll(collection, poll, str(interaction.user.id), interaction.permissions.manage_messages)
+        except InputError as error:
+            message = str(error)
+        except PyMongoError as error:
+            LOGGER.warning("Movie night close failed: %s", type(error).__name__)
+            message = "The movie database is unavailable. Please try again later."
+        else:
+            try:
+                await show_poll(interaction.channel, result)
+            except discord.HTTPException:
+                message = "Voting closed. Use !movienight status to see the result."
+            else:
+                message = "Voting closed and results posted."
+        await interaction.followup.send(message, ephemeral=True)
+
+
 async def show_poll(ctx, poll):
     choices = poll["choices"]
     if poll["open"]:
         view = discord.ui.View(timeout=None)
         for number in range(1, len(choices) + 1):
             view.add_item(MovieNightButton(poll["token"], number))
+        view.add_item(MovieNightCloseButton(poll["token"]))
         options = "\n".join(f"{number}. {name}" for number, name in enumerate(choices, 1))
         await ctx.send(f"**Movie night · voting open**\n{options}\nChoose a button to vote or change your pick.", view=view)
         return
@@ -127,12 +289,17 @@ async def show_poll(ctx, poll):
 
 @commands.command(name="movienight")
 @commands.guild_only()
-async def movie_night(ctx, action: str = "help", *, query: str = ""):
-    """Open, suggest, view, vote in, or close a movie-night poll. Use !movienight for usage."""
+async def movie_night(ctx, action: str = "menu", *, query: str = ""):
+    """Open, suggest, view, vote in, or close a movie-night poll. Use !movienight to open the planner."""
     action = action.casefold()
     collection = ctx.bot.nights
     channel = str(ctx.channel.id)
     user = str(ctx.author.id)
+    if action == "menu" and not query:
+        view = discord.ui.View(timeout=None)
+        view.add_item(MovieNightSetupButton())
+        await ctx.send("**Movie night**\nBuild a poll from the catalog.", view=view)
+        return
     if action == "help" and not query:
         await ctx.send(USAGE)
         return
@@ -161,12 +328,4 @@ async def movie_night(ctx, action: str = "help", *, query: str = ""):
             raise InputError("This poll has closed or been replaced. Use !movienight status.")
         await ctx.send(f"Your vote is set to {query}.")
     else:
-        if poll["host"] != user and not ctx.permissions.manage_messages:
-            raise InputError("Only the host or someone with Manage Messages can close this poll.")
-        if not poll["open"]:
-            await show_poll(ctx, poll)
-            return
-        closed = await close_poll(collection, poll)
-        if closed is None:
-            raise InputError("This poll has already closed. Use !movienight status for the result.")
-        await show_poll(ctx, closed)
+        await show_poll(ctx, await finish_poll(collection, poll, user, ctx.permissions.manage_messages))

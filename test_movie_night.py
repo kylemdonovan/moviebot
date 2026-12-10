@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from movie_night import MovieNightButton, show_poll
+from movie_night import MovieNightButton, MovieNightPlanner, show_poll
 
 
 class MovieNightTests(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +25,11 @@ class MovieNightTests(unittest.IsolatedAsyncioTestCase):
             {"$set": {"votes.200": 2}},
         )
         interaction.followup.send.assert_awaited_once_with("Your vote is set to 2.", ephemeral=True)
+
+    async def test_planner_defaults_work_without_any_genre_metadata(self):
+        view = MovieNightPlanner([{"name": "Legacy A"}, {"name": "Legacy B"}])
+        self.assertEqual(view.selections(), ([], {"limit": 3}))
+        self.assertEqual([item.label for item in view.children if hasattr(item, "label")], ["Post voting poll"])
 
     async def test_ties_and_empty_results(self):
         ctx = SimpleNamespace(send=AsyncMock())

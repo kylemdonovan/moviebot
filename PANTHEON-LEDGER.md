@@ -27,3 +27,9 @@
 - Added channel polls from an explicit catalog shortlist or existing group recommendations. Registered persistent Discord buttons, a command fallback, and host or moderator close.
 - Added one MongoDB record per channel. Vote changes replace the member's previous choice. Closing atomically tallies the votes and removes member choices. Poll tokens reject stale buttons after a new poll starts.
 - Qualified 32 local tests with temporary MongoDB Community 8.0.18, including concurrent votes and closing, restart recovery, stale buttons, ties and no-vote results. Live Discord button delivery still requires a private test server.
+
+## 2026-12-10 · Movie-night button planner
+
+- Made `!movienight` post a reusable setup button. The private planner accepts catalog genres, a runtime cap and shortlist size through dropdowns, then posts the poll in the same channel.
+- Added a persistent **Close voting** button with the same host and moderator permissions as the command. Preserved typed shortcuts for manual choices and advanced filters.
+- Passed 33 local tests, exercising setup, dropdown selection, poll posting, close authorization, and restart recovery against temporary MongoDB. Live Discord rendering and delivery still need a private test server.

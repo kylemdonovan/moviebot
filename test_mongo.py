@@ -93,11 +93,32 @@ class MongoIntegration(unittest.IsolatedAsyncioTestCase):
             send=AsyncMock(), permissions=SimpleNamespace(manage_messages=False),
         )
         night = bot.get_command("movienight")
-        await night(host, "suggest", query="genre=drama | genre=comedy -- limit=2")
+        await night(host)
+        setup = host.send.await_args.kwargs["view"].children[0]
+        self.assertEqual(setup.item.label, "Plan a movie night")
+        ui = SimpleNamespace(
+            client=bot, channel_id=100, channel=SimpleNamespace(send=host.send),
+            user=host.author, permissions=host.permissions, edit_original_response=AsyncMock(),
+            response=SimpleNamespace(defer=AsyncMock(), edit_message=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        await setup.callback(ui)
+        planner = ui.edit_original_response.await_args.kwargs["view"]
+        settings = {item.setting: item for item in planner.children if hasattr(item, "setting")}
+        genre_select = settings["genres"]
+        genre_select._values = [option.value for option in genre_select.options if option.label in {"Drama", "Comedy"}]
+        settings["runtime"]._values = ["110"]
+        settings["limit"]._values = ["2"]
+        for dropdown in settings.values():
+            await dropdown.callback(ui)
+        ballots, filters = planner.selections()
+        self.assertCountEqual(ballots, [{"genre": "drama"}, {"genre": "comedy"}])
+        self.assertEqual(filters, {"runtime": 110, "limit": 2})
+        await planner.post.callback(ui)
         active = await nights.find_one({"_id": "100"})
         self.assertIn("Paper Kites", active["choices"][0])
         buttons = host.send.await_args.kwargs["view"].children
-        self.assertEqual(len(buttons), 2)
+        self.assertEqual([button.item.label for button in buttons], ["Vote 1", "Vote 2", "Close voting"])
         with self.assertRaisesRegex(InputError, "already has a poll"):
             await open_poll(nights, "100", "20", [first, catalog.records["local:tv:1"]])
         await asyncio.gather(*(
@@ -120,8 +141,15 @@ class MongoIntegration(unittest.IsolatedAsyncioTestCase):
             await night(outsider, "close")
         await night(host, "status")
         self.assertEqual(host.send.await_args.kwargs["view"].children[0].token, active["token"])
-        await night(host, "close")
+        close_button = host.send.await_args.kwargs["view"].children[-1]
+        ui.client = bot
+        ui.user = outsider.author
+        await close_button.callback(ui)
+        self.assertIn("Only the host", ui.followup.send.await_args.args[0])
+        ui.user = host.author
+        await close_button.callback(ui)
         self.assertIn("Winner · Paper Kites", host.send.await_args.args[0])
+        self.assertIn("results posted", ui.followup.send.await_args.args[0])
         closed = await nights.find_one({"_id": "100"})
         self.assertEqual(closed["counts"], [9, 1])
         self.assertNotIn("votes", closed)

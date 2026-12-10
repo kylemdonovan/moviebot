@@ -61,14 +61,22 @@ With no metadata match, a plain `!addmovie` title is saved as a name-only movie.
 
 ## Movie-night voting
 
-Run one poll at a time in a server channel. Open a poll with two to five catalog titles or IDs, or let group recommendations create the shortlist.
+Run `!movienight` in a server channel to post a reusable **Plan a movie night** button. The button opens a private planner for the host.
+
+1. Pick the group's preferred genres, an optional runtime cap, and two to five choices. The planner defaults to three picks and any runtime.
+2. Select **Post voting poll**. MovieBot posts the recommended shortlist in the channel.
+3. Members click **Vote**. Clicking again changes their vote. The host or someone with **Manage Messages** clicks **Close voting** to announce the winner, a tie, or a no-vote result.
+
+There is one active poll per channel, and voting stays open until closed. Use `!movienight status` to show the active poll or latest result. The channel setup button can be pinned and reused after bot restarts. If a private planner expires, open it again from the setup button.
+
+The command shortcuts remain available for explicit title picks or more filters.
 
 ```text
 !movienight open local:movie:1 | local:tv:1 | local:movie:3
 !movienight suggest genre=drama | genre=comedy -- runtime=110 limit=3
+!movienight vote 2
+!movienight close
 ```
-
-Choose a **Vote** button. Choosing again replaces your earlier vote. Buttons acknowledge votes privately, and `!movienight vote 2` is available as a channel command. Use `!movienight status` to show the current poll or latest result. The host or someone with **Manage Messages** uses `!movienight close` to announce the winner, a tie, or a no-vote result. Polls stay open until closed.
 
 Polls and active votes survive a restart. MovieBot stores the host ID, shortlist, and one choice per voter while voting is open. Closing saves aggregate totals and removes the voter IDs and choices. Opening another poll replaces the previous result in MongoDB.
 
