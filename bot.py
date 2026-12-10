@@ -14,6 +14,7 @@ from catalog import (
 )
 
 from messages import MESSAGE_LIMIT, send_chunks
+from recommendations import groupwatch, preferences, recommend, start_here
 from tracking import history, watchlist
 
 LOGGER = logging.getLogger(__name__)
@@ -43,7 +44,10 @@ class MovieBot(commands.Bot):
         self.tmdb_api_key = tmdb_api_key
         self.session = None
         self.local_catalog = local_catalog or LocalCatalog()
-        for command in (add_movie, random_movie, list_movies, watchlist, history):
+        for command in (
+            add_movie, random_movie, list_movies, watchlist, history,
+            preferences, recommend, groupwatch, start_here,
+        ):
             self.add_command(command.copy())
 
     async def setup_hook(self):
