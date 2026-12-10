@@ -21,7 +21,7 @@ class MovieNightTests(unittest.IsolatedAsyncioTestCase):
         button = await MovieNightButton.from_custom_id(interaction, None, match)
         await button.callback(interaction)
         interaction.client.nights.update_one.assert_awaited_once_with(
-            {"_id": "100", "token": token, "open": True, "choices.1": {"$exists": True}},
+            {"_id": "100", "token": token, "open": True, "phase": {"$ne": "nominations"}, "choices.1": {"$exists": True}},
             {"$set": {"votes.200": 2}},
         )
         interaction.followup.send.assert_awaited_once_with("Your vote is set to 2.", ephemeral=True)
@@ -29,7 +29,7 @@ class MovieNightTests(unittest.IsolatedAsyncioTestCase):
     async def test_planner_defaults_work_without_any_genre_metadata(self):
         view = MovieNightPlanner([{"name": "Legacy A"}, {"name": "Legacy B"}])
         self.assertEqual(view.selections(), ([], {"limit": 3}))
-        self.assertEqual([item.label for item in view.children if hasattr(item, "label")], ["Post voting poll"])
+        self.assertEqual([item.label for item in view.children if hasattr(item, "label")], ["Post voting poll", "Open nominations"])
 
     async def test_ties_and_empty_results(self):
         ctx = SimpleNamespace(send=AsyncMock())

@@ -3,7 +3,7 @@ import os
 
 import aiohttp
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from pymongo import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from pymongo.server_api import ServerApi
@@ -15,9 +15,11 @@ from catalog import (
 
 from discovery import search_titles, show_title
 from messages import InputError, MESSAGE_LIMIT, send_chunks
-from movie_events import MovieNightScheduleButton
-from movie_night import MovieNightButton, MovieNightCloseButton, MovieNightSetupButton, movie_night
+from movie_events import MovieNightScheduleButton, NextEpisodeButton
+from movie_night import MovieNightButton, MovieNightCloseButton, MovieNightNominationButton, MovieNightSetupButton, movie_night
+from night_followups import AfterCreditsButton, process_followups
 from recommendations import groupwatch, pick, preferences, recommend, start_here
+from showtimes import ShowtimeButton
 from tracking import history, watchlist
 
 LOGGER = logging.getLogger(__name__)
@@ -57,10 +59,25 @@ class MovieBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(
             MovieNightButton, MovieNightCloseButton, MovieNightSetupButton, MovieNightScheduleButton,
+            MovieNightNominationButton, ShowtimeButton, AfterCreditsButton, NextEpisodeButton,
         )
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
+        if self.nights is not None:
+            self.movie_night_followups.start()
+
+    @tasks.loop(minutes=1)
+    async def movie_night_followups(self):
+        try:
+            await process_followups(self, NextEpisodeButton)
+        except PyMongoError as error:
+            LOGGER.warning("Movie-night follow-up lookup failed: %s", type(error).__name__)
+
+    @movie_night_followups.before_loop
+    async def wait_for_movie_night_ready(self):
+        await self.wait_until_ready()
 
     async def close(self):
+        self.movie_night_followups.cancel()
         try:
             await super().close()
         finally:

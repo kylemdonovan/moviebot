@@ -2,6 +2,7 @@
 
 import logging
 from collections import Counter
+from types import SimpleNamespace
 from uuid import uuid4
 
 import discord
@@ -13,6 +14,7 @@ from catalog import SELECTOR, card, identity, text
 from messages import InputError, send_chunks
 from movie_events import MovieNightScheduleButton, event_url, winner_index
 from recommendations import catalog_rows, features, group_picks, rank
+from showtimes import ShowtimeButton, show_availability
 from tracking import saved_title
 
 LOGGER = logging.getLogger(__name__)
@@ -24,19 +26,30 @@ USAGE = (
 )
 
 
-async def open_poll(collection, channel, host, records):
-    entries = {identity(row): row for row in records}
-    choices = [
-        f"{card(row)} · {key}" if SELECTOR.fullmatch(key) else card(row)
-        for key, row in entries.items()
-    ]
-    if not 2 <= len(choices) <= MAX_CHOICES:
+def title_snapshot(row):
+    return {key: value for key, value in row.items() if key != "_id"}
+
+
+def choice_label(row):
+    key = identity(row)
+    label = card(row)
+    return f"{label} · {key}" if SELECTOR.fullmatch(key) else label
+
+
+async def open_poll(collection, channel, host, records, *, nomination_limit=None):
+    entries = {identity(row): title_snapshot(row) for row in records}
+    choices = [choice_label(row) for row in entries.values()]
+    if nomination_limit is None and not 2 <= len(choices) <= MAX_CHOICES:
         raise InputError("A movie night needs 2–5 distinct titles. Add titles or loosen the filters.")
     poll = {
         "_id": channel, "token": uuid4().hex, "host": host,
-        "open": True, "choices": choices, "votes": {},
+        "open": True, "choices": choices, "votes": {}, "choice_keys": list(entries),
+        "records": list(entries.values()),
         "event_titles": [text(row.get("title"), text(row.get("name"), "Movie night")) for row in entries.values()],
     }
+    if nomination_limit is not None:
+        poll["phase"] = "nominations"
+        poll["nomination_limit"] = nomination_limit
     try:
         await collection.replace_one({"_id": channel, "open": False}, poll, upsert=True)
     except DuplicateKeyError as error:
@@ -49,7 +62,8 @@ async def open_poll(collection, channel, host, records):
 async def record_vote(collection, channel, token, voter, choice):
     # Number and token guard both the choice bounds and races with closing or replacing a poll.
     result = await collection.update_one(
-        {"_id": channel, "token": token, "open": True, f"choices.{choice - 1}": {"$exists": True}},
+        {"_id": channel, "token": token, "open": True, "phase": {"$ne": "nominations"},
+         f"choices.{choice - 1}": {"$exists": True}},
         {"$set": {f"votes.{voter}": choice}},
     )
     return bool(result.matched_count)
@@ -192,7 +206,17 @@ class MovieNightPlanner(discord.ui.View):
 
     @discord.ui.button(label="Post voting poll", style=discord.ButtonStyle.primary, row=3)
     async def post(self, interaction, button):
+        await self.publish(interaction, nominate=False)
+
+    @discord.ui.button(label="Open nominations", style=discord.ButtonStyle.secondary, row=3)
+    async def nominations(self, interaction, button):
+        await self.publish(interaction, nominate=True)
+
+    async def publish(self, interaction, *, nominate):
         profiles, options = self.selections()
+        limit = options["limit"]
+        if nominate:
+            options["limit"] = max(1, limit - 2)
         await interaction.response.defer()
         try:
             rows = await catalog_rows(interaction.client)
@@ -200,6 +224,7 @@ class MovieNightPlanner(discord.ui.View):
             poll = await open_poll(
                 interaction.client.nights, str(interaction.channel_id),
                 str(interaction.user.id), [row for row, _ in picks],
+                nomination_limit=limit if nominate else None,
             )
         except InputError as error:
             await interaction.followup.send(str(error), ephemeral=True)
@@ -215,11 +240,91 @@ class MovieNightPlanner(discord.ui.View):
                 content="The poll was saved but could not be posted. Use !movienight status to show it.", view=None,
             )
         else:
-            await interaction.edit_original_response(content="The voting poll is posted in this channel.", view=None)
+            message = "Nominations are open." if nominate else "The voting poll is posted in this channel."
+            await interaction.edit_original_response(content=message, view=None)
         self.stop()
 
 
+async def add_nomination(collection, channel, token, row):
+    key = identity(row)
+    # Match against the current capacity and all existing IDs inside the atomic write.
+    result = await collection.update_one(
+        {"_id": channel, "token": token, "phase": "nominations", "choice_keys": {"$ne": key},
+         "$expr": {"$lt": [{"$size": "$choices"}, "$nomination_limit"]}},
+        {"$push": {
+            "choices": choice_label(row), "choice_keys": key, "records": title_snapshot(row),
+            "event_titles": text(row.get("title"), text(row.get("name"), "Movie night")),
+        }},
+    )
+    return bool(result.modified_count)
+
+
+class NominateTitle(discord.ui.Modal, title="Nominate a title"):
+    selector = discord.ui.TextInput(label="Saved title or catalog ID", max_length=200)
+
+    def __init__(self, token):
+        super().__init__(timeout=600)
+        self.token = token
+
+    async def on_submit(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            row = await saved_title(SimpleNamespace(bot=interaction.client), self.selector.value.strip())
+            added = await add_nomination(
+                interaction.client.nights, str(interaction.channel_id), self.token, row,
+            )
+            message = f"Nominated {card(row)}." if added else "That title is already listed, or nominations are full or closed."
+        except InputError as error:
+            message = str(error)
+        except PyMongoError:
+            message = "The movie database is unavailable. Please try again later."
+        await interaction.followup.send(message, ephemeral=True)
+
+
+class MovieNightNominationButton(discord.ui.DynamicItem[discord.ui.Button],
+                                 template=r"movie-night:nom:(?P<action>add|start|cancel):(?P<token>[0-9a-f]{32})"):
+    def __init__(self, token, action):
+        labels = {"add": "Nominate a title", "start": "Start voting", "cancel": "Cancel nominations"}
+        super().__init__(discord.ui.Button(label=labels[action], custom_id=f"movie-night:nom:{action}:{token}"))
+        self.token, self.action = token, action
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["token"], match["action"])
+
+    async def callback(self, interaction):
+        if self.action == "add":
+            await interaction.response.send_modal(NominateTitle(self.token))
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        collection = interaction.client.nights
+        query = {"_id": str(interaction.channel_id), "token": self.token, "phase": "nominations"}
+        if not interaction.permissions.manage_messages:
+            query["host"] = str(interaction.user.id)
+        try:
+            if self.action == "cancel":
+                result = await collection.delete_one(query)
+                message = "Nominations canceled." if result.deleted_count else "The host or a moderator can cancel open nominations."
+            else:
+                poll = await collection.find_one_and_update(
+                    {**query, "choices.1": {"$exists": True}},
+                    {"$unset": {"phase": "", "nomination_limit": ""}}, return_document=ReturnDocument.AFTER,
+                )
+                if poll:
+                    await show_poll(interaction.channel, poll)
+                    message = "Voting is open."
+                else:
+                    message = "The host or a moderator can start open nominations once there are two choices."
+        except PyMongoError:
+            message = "The movie database is unavailable. Please try again later."
+        except discord.HTTPException:
+            message = "Voting was saved but could not be posted. Use !movienight status to show it."
+        await interaction.followup.send(message, ephemeral=True)
+
+
 async def finish_poll(collection, poll, user, can_moderate):
+    if poll.get("phase") == "nominations":
+        raise InputError("Start voting or cancel nominations from the nomination buttons.")
     if poll["host"] != user and not can_moderate:
         raise InputError("Only the host or someone with Manage Messages can close this poll.")
     if not poll["open"]:
@@ -268,6 +373,14 @@ class MovieNightCloseButton(discord.ui.DynamicItem[discord.ui.Button],
 
 async def show_poll(ctx, poll):
     choices = poll["choices"]
+    if poll.get("phase") == "nominations":
+        view = discord.ui.View(timeout=None)
+        for action in ("add", "start", "cancel"):
+            view.add_item(MovieNightNominationButton(poll["token"], action))
+        listing = "\n".join(f"- {label}" for label in choices) or "No titles yet."
+        slots = poll["nomination_limit"] - len(choices)
+        await ctx.send(f"**Movie night · nominations open**\n{listing}\n{slots} slots left.", view=view)
+        return
     if poll["open"]:
         view = discord.ui.View(timeout=None)
         for number in range(1, len(choices) + 1):
@@ -277,6 +390,9 @@ async def show_poll(ctx, poll):
         await ctx.send(f"**Movie night · voting open**\n{options}\nChoose a button to vote or change your pick.", view=view)
         return
 
+    if poll.get("availability") and not poll.get("event", {}).get("id"):
+        await show_availability(ctx, poll)
+        return
     counts = poll["counts"]
     highest = max(counts)
     if highest == 0:
@@ -292,6 +408,7 @@ async def show_poll(ctx, poll):
             view.add_item(discord.ui.Button(label="View Discord event", url=event_url(ctx.guild, event_id)))
         else:
             view.add_item(MovieNightScheduleButton(poll["token"]))
+            view.add_item(ShowtimeButton(poll["token"], "plan"))
         await ctx.send(f"**{headline}**\n{tally}", view=view)
         return
     # The tally and tie headline can repeat all five long titles in one result.

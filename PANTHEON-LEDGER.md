@@ -39,3 +39,11 @@
 - Added a scheduling button to decisive poll results. Authorized hosts and moderators enter a start time with UTC offset, duration, and meeting location. MovieBot uses the winning title for a server-only Discord Scheduled Event and posts the opt-in link.
 - Stored the Discord event ID with the completed poll. Repeat submissions reuse the event, and an uncertain Discord response can be reconciled from the server's event list.
 - Passed 36 local tests including MongoDB persistence, event name and timing, authorization, repeat submissions, and reconciliation. Discord event creation used a mocked API. Live creation and RSVP still require a private Discord test server and Create Events permission.
+
+## 2026-12-10 · Movie-night lifecycle and watchlist picks
+
+- Added member nominations with atomic capacity and duplicate checks, followed by host or moderator voting controls.
+- Added persistent showtime availability polls for two or three dates. Members choose every slot they can attend. Hosts confirm a leading slot before event creation.
+- Added durable after-credits jobs, click-to-log viewing history, optional private ratings, and per-episode history. The next-episode button preloads the following episode code, which the host can edit at season changes.
+- Added private watchlist shuffle with a runtime cap and nonrepeating **Try another** picks.
+- Verified 38 local tests, including the closed-title-to-scheduled-event flow, follow-up and DM callbacks, episode rescheduling, and shortlist and watchlist behavior against MongoDB Community 8.0.18. Discord interactions and event API calls used local stand-ins.

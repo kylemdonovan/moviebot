@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock
 
 from messages import InputError
 from movie_events import event_details, schedule_event, winner_index
+from night_followups import episode_number, next_episode
+from showtimes import parse_slots
 
 
 class MovieEventTests(unittest.IsolatedAsyncioTestCase):
@@ -28,11 +30,21 @@ class MovieEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(winner_index({"counts": [0, 0]}))
         self.assertEqual(winner_index({"counts": [4, 6]}), 1)
 
+    def test_showtimes_reject_equivalent_offsets(self):
+        with self.assertRaisesRegex(InputError, "distinct"):
+            parse_slots("2099-01-16 19:30 -05:00\n2099-01-17 00:30 +00:00", "95", "Room")
+
+    def test_episode_progress_is_editable_across_seasons(self):
+        self.assertEqual(episode_number("s2e9"), "S02E09")
+        self.assertEqual(next_episode("S02E09"), "S02E10")
+        with self.assertRaises(InputError):
+            episode_number("S02E00")
+
     async def test_recovers_accepted_event_without_recreating(self):
-        poll = {"_id": "123", "token": "f" * 32, "event": {"pending": True}}
+        poll = {"_id": "123", "token": "f" * 32, "host": "10", "choices": ["Paper Kites"], "event": {"pending": True}}
         event = SimpleNamespace(id=456, description=f"Vote winner\n\nMovieBot poll {poll['token']}")
         collection = SimpleNamespace(
-            update_one=AsyncMock(side_effect=[SimpleNamespace(modified_count=0), SimpleNamespace(modified_count=1)]),
+            update_one=AsyncMock(side_effect=[SimpleNamespace(modified_count=0), SimpleNamespace(modified_count=1), SimpleNamespace(modified_count=1)]),
             find_one=AsyncMock(return_value=poll),
         )
         guild = SimpleNamespace(

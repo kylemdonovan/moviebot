@@ -5,6 +5,8 @@ import os
 import socket
 import subprocess
 import unittest
+
+import discord
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +22,10 @@ from catalog import LocalCatalog
 from catalog_audit import review
 from demo import FIXTURES
 from messages import InputError
-from movie_night import close_poll, open_poll, record_vote
+from movie_events import NextEpisodeButton
+from movie_night import MovieNightNominationButton, add_nomination, close_poll, open_poll, record_vote
+from night_followups import process_followups
+from showtimes import ShowtimeButton, ShowtimesForm, toggle_slot
 
 
 @unittest.skipUnless(os.environ.get("MOVIEBOT_TEST_MONGOD"), "set MOVIEBOT_TEST_MONGOD to a local mongod executable")
@@ -212,6 +217,79 @@ class MongoIntegration(unittest.IsolatedAsyncioTestCase):
         await reopened.cinematica.movies.delete_one({"_id": "local:movie:1"})
         await bot.get_command("watchlist")(ctx, "remove", query="local:movie:1")
         self.assertEqual(await reopened.cinematica.personal.count_documents({"bucket": "watchlist"}), 0)
+        television = catalog.records["local:tv:1"]
+        shortlist = await open_poll(nights, "100", "10", [television], nomination_limit=2)
+        self.assertFalse(await record_vote(nights, "100", shortlist["token"], "50", 1))
+        competing = await asyncio.gather(*(
+            add_nomination(nights, "100", shortlist["token"], row)
+            for row in [first, catalog.records["local:movie:2"], first]
+        ))
+        self.assertEqual(sum(competing), 1)
+        await MovieNightNominationButton(shortlist["token"], "start").callback(ui)
+        self.assertTrue(await record_vote(nights, "100", shortlist["token"], "50", 1))
+        await night(host, "close")
+        times = ShowtimesForm(shortlist["token"])
+        times.slots._value = f"{begins.isoformat()}\n{(begins + timedelta(days=1)).isoformat()}"
+        times.duration._value = "60"
+        times.venue._value = "Screening room"
+        times.episode._value = "S02E03"
+        await times.on_submit(ui)
+        current = await nights.find_one({"_id": "100"})
+        time_key = current["availability"]["key"]
+        query = {"_id": "100", "availability.key": time_key}
+        self.assertTrue(await toggle_slot(nights, query, "50", 0))
+        self.assertTrue(await toggle_slot(nights, query, "50", 1))
+        self.assertFalse(await toggle_slot(nights, query, "50", 1))
+        self.assertTrue(await toggle_slot(nights, query, "60", 0))
+        await ShowtimeButton(time_key, "close").callback(ui)
+        availability = (await nights.find_one({"_id": "100"}))["availability"]
+        self.assertEqual(availability["counts"], [2, 0])
+        self.assertNotIn("votes", availability)
+        guild.create_scheduled_event.return_value = SimpleNamespace(id=700)
+        await ShowtimeButton(time_key, "confirm", 0).callback(ui)
+        self.assertEqual(guild.create_scheduled_event.await_args.kwargs["name"], "Signal at Dawn · S02E03")
+        self.assertEqual(guild.create_scheduled_event.await_args.kwargs["start_time"], begins)
+
+        await nights.update_one({"_id": "after:500"}, {"$set": {"canceled": True}})
+        guild.fetch_scheduled_event = AsyncMock(return_value=SimpleNamespace(status=discord.EventStatus.completed))
+        bot.get_guild = lambda guild_id: guild
+        bot.get_partial_messageable = lambda channel_id: ui.channel
+        await process_followups(bot, NextEpisodeButton, now=begins + timedelta(hours=2))
+        followup = await nights.find_one({"_id": "after:700"})
+        self.assertTrue(followup["posted"])
+        mark, next_button = host.send.await_args.kwargs["view"].children
+        self.assertEqual(next_button.episode, "S02E04")
+        ui.guild_id = guild.id
+        ui.user.send = AsyncMock()
+        await mark.callback(ui)
+        history_row = await bot.personal.find_one({"_id": "10:history:episode:local:tv:1:S02E03"})
+        self.assertEqual(history_row["title"]["title"], "Signal at Dawn · S02E03")
+        rating = ui.user.send.await_args.kwargs["view"].children[3]
+        ui.guild_id = None
+        await rating.callback(ui)
+        self.assertEqual((await bot.personal.find_one({"_id": history_row["_id"]}))["viewing_rating"], 4)
+
+        ui.guild_id = guild.id
+        await next_button.callback(ui)
+        next_modal = ui.response.send_modal.await_args.args[0]
+        self.assertEqual(next_modal.episode.default, "S02E04")
+        next_modal.start._value = (begins + timedelta(days=7)).isoformat()
+        next_modal.duration._value = "60"
+        next_modal.venue._value = "Screening room"
+        next_modal.episode._value = "S02E04"
+        guild.create_scheduled_event.return_value = SimpleNamespace(id=701)
+        await next_modal.on_submit(ui)
+        self.assertEqual(guild.create_scheduled_event.await_args.kwargs["name"], "Signal at Dawn · S02E04")
+
+        await bot.get_command("watchlist")(ctx, "add", query="local:movie:4")
+        await bot.get_command("watchlist")(ctx, "add", query="local:tv:1")
+        await bot.get_command("pick")(ctx, query="runtime=90")
+        pick_view = ctx.send.await_args.kwargs["view"]
+        first_pick = ctx.send.await_args.args[0]
+        await pick_view.again.callback(ui)
+        second_pick = ui.response.edit_message.await_args.kwargs["content"]
+        self.assertNotEqual(first_pick, second_pick)
+        self.assertTrue(pick_view.again.disabled)
         await bot.close()
 
     async def connect_after_restart(self, binary, data, port):

@@ -2,12 +2,15 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import discord
 from pymongo.errors import PyMongoError
 
 from catalog import text
 from messages import InputError
+from night_followups import episode_number, save_followup
+from tracking import upsert
 
 LOGGER = logging.getLogger(__name__)
 
@@ -47,18 +50,28 @@ def event_url(guild, event_id):
     return f"https://discord.com/events/{guild.id}/{event_id}"
 
 
-async def schedule_event(collection, guild, poll, index, begins, ends, venue):
+async def schedule_event(collection, guild, poll, index, begins, ends, venue, *, conditions=None, episode=None):
     """Create one event per poll and reconcile a previously uncertain Discord request."""
     current = {"_id": poll["_id"], "token": poll["token"], "open": False}
+    if conditions:
+        current.update(conditions)
+    title = (poll.get("event_titles") or [choice.partition(" · ")[0] for choice in poll["choices"]])[index]
+    records = poll.get("records")
+    record = records[index] if records else {"title": title}
+    if record.get("media_type") == "tv":
+        episode = episode_number(episode) if episode else None
+    elif episode:
+        raise InputError("Episode numbers apply to TV series.")
     claim = await collection.update_one(
-        {**current, "event": {"$exists": False}}, {"$set": {"event": {"pending": True}}},
+        {**current, "event": {"$exists": False}},
+        {"$set": {"event": {"pending": True, "ends": ends, "episode": episode}}},
     )
     marker = f"MovieBot poll {poll['token']}"
     if claim.modified_count:
-        titles = poll.get("event_titles")
-        title = titles[index] if titles else poll["choices"][index].partition(" · ")[0]
         title = text(" ".join(title.split()), "Movie night", 100)
-        if len(title) == 1:
+        if episode:
+            title = f"{title[:100 - len(episode) - 3]} · {episode}"
+        elif len(title) == 1:
             title = f"Movie night · {title}"
         try:
             event = await guild.create_scheduled_event(
@@ -79,6 +92,8 @@ async def schedule_event(collection, guild, poll, index, begins, ends, venue):
         saved = latest.get("event", {})
         if saved.get("id"):
             return event_url(guild, saved["id"]), False
+        episode = saved.get("episode")
+        ends = saved.get("ends") or ends
         events = await guild.fetch_scheduled_events(with_counts=False)
         event = next((event for event in events if marker in (event.description or "").splitlines()), None)
         if event is None:
@@ -87,6 +102,7 @@ async def schedule_event(collection, guild, poll, index, begins, ends, venue):
                 "Check the server's Events list before retrying."
             )
 
+    await save_followup(collection, poll, record, guild.id, event.id, ends, episode)
     result = await collection.update_one(
         {**current, "event.pending": True}, {"$set": {"event": {"id": str(event.id)}}},
     )
@@ -100,23 +116,49 @@ class ScheduleMovieNight(discord.ui.Modal, title="Schedule movie night"):
     )
     duration = discord.ui.TextInput(label="Duration in minutes", default="120", max_length=4)
     venue = discord.ui.TextInput(label="Venue or meeting location", max_length=100)
+    episode = discord.ui.TextInput(label="TV episode (optional)", placeholder="S01E01", max_length=8, required=False)
 
-    def __init__(self, token):
+    def __init__(self, token, *, previous=None, episode=None):
         super().__init__(timeout=600)
         self.token = token
+        self.previous = previous
+        if episode:
+            self.episode.default = episode
+
+    async def get_poll(self, interaction, collection):
+        channel = str(interaction.channel_id)
+        if self.previous is None:
+            return await collection.find_one({"_id": channel, "token": self.token, "open": False})
+        source = await collection.find_one({"_id": f"after:{self.previous}", "posted": True, "channel": channel})
+        if not source or source["record"].get("media_type") != "tv":
+            raise InputError("That series night is no longer available here.")
+        if source["host"] != str(interaction.user.id) and not interaction.permissions.manage_messages:
+            raise InputError("Only the host or a moderator can plan the next episode.")
+        title = source["record"].get("title") or source["record"].get("name") or "Series"
+        key = f"next:{self.previous}"
+        await upsert(collection, key, {"$setOnInsert": {
+            "kind": "series_night", "token": uuid4().hex, "host": source["host"], "channel": channel,
+            "open": False, "choices": [title], "event_titles": [title], "counts": [1], "records": [source["record"]],
+        }})
+        return await collection.find_one({"_id": key})
 
     async def on_submit(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         collection = interaction.client.nights
         try:
-            poll = await collection.find_one({"_id": str(interaction.channel_id), "token": self.token, "open": False})
+            poll = await self.get_poll(interaction, collection)
             index = winner_index(poll) if poll else None
             if index is None:
                 raise InputError("This result is no longer available or has no clear winner.")
             if poll["host"] != str(interaction.user.id) and not interaction.permissions.manage_messages:
                 raise InputError("Only the host or someone with Manage Messages can schedule this movie night.")
+            if poll.get("availability") and not poll.get("event", {}).get("id"):
+                raise InputError("Confirm a time from the showtime vote or reset showtimes first.")
             begins, ends, venue = event_details(self.start.value, self.duration.value, self.venue.value)
-            url, announce = await schedule_event(collection, interaction.guild, poll, index, begins, ends, venue)
+            url, announce = await schedule_event(collection, interaction.guild, poll, index, begins, ends, venue,
+                conditions={"availability": {"$exists": False}} if "availability" not in poll else None,
+                episode=self.episode.value.strip() or None,
+            )
         except InputError as error:
             message = str(error)
         except discord.Forbidden:
@@ -152,3 +194,19 @@ class MovieNightScheduleButton(discord.ui.DynamicItem[discord.ui.Button],
 
     async def callback(self, interaction):
         await interaction.response.send_modal(ScheduleMovieNight(self.token))
+
+class NextEpisodeButton(discord.ui.DynamicItem[discord.ui.Button],
+                        template=r"movie-night:next:(?P<event>[0-9]+):(?P<episode>S[0-9]{2}E[0-9]{2,3})"):
+    def __init__(self, event_id, episode):
+        super().__init__(discord.ui.Button(
+            label=f"Plan {episode}", style=discord.ButtonStyle.secondary,
+            custom_id=f"movie-night:next:{event_id}:{episode}",
+        ))
+        self.event_id, self.episode = event_id, episode
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["event"], match["episode"])
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(ScheduleMovieNight(None, previous=self.event_id, episode=self.episode))

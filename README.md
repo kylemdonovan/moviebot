@@ -49,6 +49,7 @@ For TMDB, get a v3 key from [TMDB settings](https://www.themoviedb.org/settings/
 | `!search Signal -- type=tv` | Search saved titles and the local catalog by title or alias. Omit the title to browse, and use `page=2` after `--` for the next page |
 | `!title local:tv:1` | Show catalog metadata for a matching title or ID |
 | `!watchlist add local:movie:1` | Save a title in a DM. Use `list` to browse or `remove` with the same selector |
+| `!pick runtime=90` | In a DM, pick an unwatched title from your watchlist. Use **Try another** for a different pick |
 | `!history add local:movie:1` | Mark a title watched in a DM. Repeating it updates the latest watch date. Use `list` or `remove` to manage history |
 | `!history rate 5 local:movie:1` | Privately rate a watched title from 1 to 5. Use `!history unrate local:movie:1` to clear it |
 | `!preferences genre=drama director="Sam Ito" language=en era=1990s` | Replace your saved taste preferences in a DM. Call without arguments to view or use `clear` to reset |
@@ -64,7 +65,7 @@ With no metadata match, a plain `!addmovie` title is saved as a name-only movie.
 Run `!movienight` in a server channel to post a reusable **Plan a movie night** button. The button opens a private planner for the host.
 
 1. Pick the group's preferred genres, an optional runtime cap, and two to five choices. The planner defaults to three picks and any runtime.
-2. Select **Post voting poll**. MovieBot posts the recommended shortlist in the channel.
+2. Select **Post voting poll** to vote right away, or **Open nominations** to reserve one or two slots for members to suggest saved titles. The host or a moderator can start voting once there are at least two choices.
 3. Members click **Vote**. Clicking again changes their vote. The host or someone with **Manage Messages** clicks **Close voting** to announce the winner, a tie, or a no-vote result.
 
 There is one active poll per channel, and voting stays open until closed. Use `!movienight status` to show the active poll or latest result. The channel setup button can be pinned and reused after bot restarts. If a private planner expires, open it again from the setup button.
@@ -87,6 +88,18 @@ After a clear winner, the host or someone with **Manage Messages** can click **S
 MovieBot creates a Discord Scheduled Event named after the winning title and posts its link in the poll channel. Members open the event and select **Interested** to opt in through Discord. The bot needs the server's **Create Events** permission. Ties and polls with no votes need a decided winner before scheduling through MovieBot.
 
 Use `!movienight status` to find the event link after scheduling. If Discord reports an uncertain result, MovieBot checks the server's Events list before it will confirm a repeat request.
+
+### Vote on a time
+
+Select **Vote on showtimes** on the title result to propose two or three dates and times. Enter the venue and duration once. Members click every time that works for them and can click again to withdraw availability. The host or a moderator closes the showtime vote and confirms a leading slot to create the Discord event. The host can choose among tied slots or reset showtimes before the event is created. Discord displays times in each member's timezone.
+
+### After the credits and TV nights
+
+After a newly scheduled event ends, MovieBot posts **Mark watched** in the poll channel. It logs the title to your private viewing history and offers optional rating buttons in a DM. A participant's vote or RSVP alone leaves their history untouched. If the event is still active when its scheduled end passes, MovieBot checks again later.
+
+For TV nights, enter an episode code such as `S02E03` when scheduling or proposing showtimes. MovieBot logs episodes individually. The after-credits post offers **Plan S02E04** to the host or a moderator. Enter a new date and venue, and adjust the episode code if the season changes. Each subsequent episode has its own Discord event and opt-in link.
+
+In your watchlist DM, **Pick up to 90 minutes** shuffles unwatched titles with a known runtime. Use `!pick runtime=120` for a different cap. TV entries use per-episode runtime.
 
 ## Existing data, duplicate review, and recovery
 
