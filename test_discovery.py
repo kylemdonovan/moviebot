@@ -22,7 +22,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         search = self.bot.get_command("search")
         await search(self.ctx, query="Dawn Signal")
         reply = self.ctx.send.await_args.args[0]
-        self.assertIn("(1 matches)", reply)
+        self.assertIn("(total 1)", reply)
         self.assertIn("local:movie:1", reply)
         await search(self.ctx, query="local:movie:2")
         self.assertIn("local:movie:2", self.ctx.send.await_args.args[0])

@@ -48,6 +48,51 @@ async def saved_title(ctx, query):
     raise InputError("Title not found. Check !listmovies or add it with !addmovie first.")
 
 
+def viewing_rating(value):
+    return value if type(value) is int and 1 <= value <= 5 else None
+
+
+async def find_personal_title(collection, owner, bucket, query):
+    if len(query) > 200:
+        raise InputError("Use a title of up to 200 characters or a catalog ID.")
+    if SELECTOR.fullmatch(query):
+        return await collection.find_one({"_id": state_key(owner, bucket, query), "owner": owner, "bucket": bucket})
+
+    async with collection.find({"owner": owner, "bucket": bucket}) as cursor:
+        rows = [row async for row in cursor if isinstance(row.get("title"), dict)]
+    matches = exact_matches((row["title"] for row in rows), *parse_title(query))
+    if len(matches) > 1:
+        raise InputError(f"Several entries match. Use the year and type or a catalog ID from !{bucket} list.")
+    if matches:
+        key = identity(matches[0])
+        return next(row for row in rows if identity(row["title"]) == key)
+    return None
+
+
+async def rate_history(ctx, action, query):
+    if action == "rate":
+        value, _, query = (query or "").partition(" ")
+        query = query.strip()
+        if value not in {"1", "2", "3", "4", "5"} or not query:
+            raise InputError("Use !history rate <1–5> <title or catalog ID>.")
+        rating = int(value)
+        update = {"$set": {"viewing_rating": rating}}
+        success = f"Saved your rating of {rating}/5."
+    else:
+        if not query:
+            raise InputError("Use !history unrate <title or catalog ID>.")
+        update = {"$unset": {"viewing_rating": ""}}
+        success = "Cleared your rating."
+
+    owner = str(ctx.author.id)
+    collection = ctx.bot.personal
+    row = await find_personal_title(collection, owner, "history", query)
+    result = await collection.update_one(
+        {"_id": row["_id"], "owner": owner, "bucket": "history"}, update
+    ) if row else None
+    await ctx.send(success if result and result.matched_count else "Mark that title watched with !history add first.")
+
+
 async def modify(ctx, bucket, action, query):
     owner = str(ctx.author.id)
     collection = ctx.bot.personal
@@ -62,6 +107,9 @@ async def modify(ctx, bucket, action, query):
             title = row["title"]
             when = row.get("updated")
             details = f" · {when.date().isoformat()}" if bucket == "history" and isinstance(when, datetime) else ""
+            rating = viewing_rating(row.get("viewing_rating")) if bucket == "history" else None
+            if rating is not None:
+                details += f" · your rating {rating}/5"
             key = identity(title)
             selector = f" · {key}" if SELECTOR.fullmatch(key) else ""
             lines.append(f"- {card(title)}{selector}{details}")
@@ -74,20 +122,12 @@ async def modify(ctx, bucket, action, query):
         raise InputError(f"Usage: !{bucket} list, !{bucket} add <title>, or !{bucket} remove <title>.")
     if action == "remove":
         # Use the stored snapshot so a removed catalog title remains removable.
-        async with collection.find({"owner": owner, "bucket": bucket}) as cursor:
-            rows = [row async for row in cursor if isinstance(row.get("title"), dict)]
-        if SELECTOR.fullmatch(query):
-            matches = [row for row in rows if identity(row["title"]) == query]
-        else:
-            keys = {identity(row) for row in exact_matches((doc["title"] for doc in rows), *parse_title(query))}
-            matches = [row for row in rows if identity(row["title"]) in keys]
-        if len(matches) > 1:
-            raise InputError(f"Several entries match. Use the year and type or a catalog ID from !{bucket} list.")
-        if not matches:
+        row = await find_personal_title(collection, owner, bucket, query)
+        if row is None:
             await ctx.send(f"That title is absent from your {bucket}.")
             return
-        result = await collection.delete_one({"_id": matches[0]["_id"], "owner": owner, "bucket": bucket})
-        message = f"Removed {card(matches[0]['title'])} from your {bucket}." if result.deleted_count else f"That title is absent from your {bucket}."
+        result = await collection.delete_one({"_id": row["_id"], "owner": owner, "bucket": bucket})
+        message = f"Removed {card(row['title'])} from your {bucket}." if result.deleted_count else f"That title is absent from your {bucket}."
         await ctx.send(message)
         return
 
@@ -119,5 +159,9 @@ async def watchlist(ctx, action: str = "list", *, query: str = None):
 @commands.command()
 @commands.dm_only()
 async def history(ctx, action: str = "list", *, query: str = None):
-    """In a DM, list, mark or remove watched titles. Use add to mark a title."""
-    await modify(ctx, "history", action.casefold(), query)
+    """In a DM, list, add, remove, rate or unrate watched titles."""
+    action = action.casefold()
+    if action in {"rate", "unrate"}:
+        await rate_history(ctx, action, query)
+        return
+    await modify(ctx, "history", action, query)

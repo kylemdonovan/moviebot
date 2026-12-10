@@ -33,7 +33,7 @@ cp config.example.py config.py
 MOVIEBOT_CATALOG=fixtures/cinematica.json python bot.py
 ```
 
-The configured database uses `<COLLECTION_NAME>.movies` for the shared catalog and `<COLLECTION_NAME>.personal` for Discord user IDs, title snapshots, preferences, and viewing dates. Servers served by the same instance share the catalog. Restrict access to the bot's channels accordingly. Personal commands run in DMs and use the caller's Discord ID. Group ballots use the preferences supplied in the command and are never written to MongoDB by MovieBot.
+The configured database uses `<COLLECTION_NAME>.movies` for the shared catalog and `<COLLECTION_NAME>.personal` for Discord user IDs, title snapshots, preferences, viewing dates, and user-supplied viewing ratings. Servers served by the same instance share the catalog. Restrict access to the bot's channels accordingly. Personal commands run in DMs and use the caller's Discord ID. Group ballots use the preferences supplied in the command and are never written to MongoDB by MovieBot.
 
 For TMDB, get a v3 key from [TMDB settings](https://www.themoviedb.org/settings/api) and follow TMDB's [API terms and attribution guidance](https://developer.themoviedb.org/docs/faq). This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata covers titles, years, genres, directors where provided, original language, runtime, and ratings. MovieBot makes no claims about streaming availability. To see the real lookup end to end, set a key and test `!addmovie Alien (1979) [movie]` in a private test channel. The local fixture schema uses source IDs such as `local:tv:1`. Keep those IDs stable when editing metadata.
 
@@ -46,13 +46,16 @@ For TMDB, get a v3 key from [TMDB settings](https://www.themoviedb.org/settings/
 | `!addmovie Signal at Dawn (1994) [movie]` | Resolve an exact title or alias with optional year and type |
 | `!addmovie local:movie:1 * local:tv:1` | Save up to 10 movies or series using title queries or source IDs |
 | `!listmovies`, `!randommovie` | Browse or sample the shared collection |
+| `!search Signal -- type=tv` | Search saved titles and the local catalog by title or alias. Omit the title to browse, and use `page=2` after `--` for the next page |
+| `!title local:tv:1` | Show catalog metadata for a matching title or ID |
 | `!watchlist add local:movie:1` | Save a title in a DM. Use `list` to browse or `remove` with the same selector |
 | `!history add local:movie:1` | Mark a title watched in a DM. Repeating it updates the latest watch date. Use `list` or `remove` to manage history |
+| `!history rate 5 local:movie:1` | Privately rate a watched title from 1 to 5. Use `!history unrate local:movie:1` to clear it |
 | `!preferences genre=drama director="Sam Ito" language=en era=1990s` | Replace your saved taste preferences in a DM. Call without arguments to view or use `clear` to reset |
 | `!recommend type=movie runtime=110 limit=3 diversity=on discovery=on` | Rank unwatched titles in a DM with reasons |
 | `!groupwatch genre=drama \| genre=comedy -- runtime=110` | Rank picks for two to eight volunteered ballots with optional shared filters |
 
-Quotes preserve spaces in option values. Recommendation filters are `genre`, `director`, `era` (decade), `language` (original language code with TMDB), `type` (`movie` or `tv`), and `runtime` (maximum minutes, per episode for TV). A title with missing metadata is excluded when that field is filtered. Personal recommendations exclude recorded watches, favor saved preferences and titles on the personal watchlist, and use catalog ratings to break score ties. Diversity reduces repeated genres across the returned picks. Discovery favors genres outside the genres seen in viewing history or explicitly preferred when history is empty. Group ranking combines average and lowest ballot fit and shows how many ballots each pick matched.
+Quotes preserve spaces in option values. Recommendation filters are `genre`, `director`, `era` (decade), `language` (original language code with TMDB), `type` (`movie` or `tv`), and `runtime` (maximum minutes, per episode for TV). A title with missing metadata is excluded when that field is filtered. Personal recommendations exclude recorded watches, favor saved preferences and titles on the personal watchlist, and use catalog ratings to break score ties. Viewing ratings gently move titles with similar genres or directors up or down. A rating of 3 is neutral. Use `feedback=off` in `!recommend` to ignore this signal for one request. Group recommendations use only the submitted ballots. Diversity reduces repeated genres across the returned picks. Discovery favors genres outside the genres seen in viewing history or explicitly preferred when history is empty. Group ranking combines average and lowest ballot fit and shows how many ballots each pick matched.
 
 With no metadata match, a plain `!addmovie` title is saved as a name-only movie. Incomplete or ambiguous matches prompt for a choice. To resolve a title when a metadata provider is unavailable, use an ID from an enabled source. Names alone cannot safely resolve old entries with conflicting metadata.
 

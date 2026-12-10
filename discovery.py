@@ -53,7 +53,7 @@ async def search_titles(ctx, *, query: str = ""):
     if start >= len(results):
         await ctx.send(f"Results have {pages} pages. Use page=1 through page={pages} after --.")
         return
-    lines = [f"**Catalog matches · page {page}/{pages} ({len(results)} matches)**"]
+    lines = [f"**Catalog matches · page {page}/{pages} (total {len(results)})**"]
     lines.extend(f"- {title_line(row)}" for row in results[start:start + PAGE_SIZE])
     await send_chunks(ctx, "\n".join(lines))
 

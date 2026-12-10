@@ -1,13 +1,13 @@
 """Deterministic ranking and recommendation commands for the shared catalog."""
 
 import shlex
-from collections import Counter
+from collections import Counter, defaultdict
 
 from discord.ext import commands
 
 from catalog import SELECTOR, card, identity, normalize, numeric_rating, positive_int, strings, text, year
 from messages import InputError, send_chunks
-from tracking import state_key, upsert
+from tracking import state_key, upsert, viewing_rating
 
 TASTE_FIELDS = {"genre": 3, "director": 4, "language": 2, "era": 2}
 CATALOG_FILTERS = {*TASTE_FIELDS, "runtime", "type"}
@@ -39,7 +39,7 @@ def parse_options(query, allowed):
         options["era"] = value
     if "type" in options and options["type"] not in {"movie", "tv"}:
         raise InputError("Use type=movie or type=tv.")
-    for key in ("diversity", "discovery"):
+    for key in ("diversity", "discovery", "feedback"):
         if key in options and options[key] not in {"on", "off"}:
             raise InputError(f"Use {key}=on or {key}=off.")
     return options
@@ -71,7 +71,38 @@ def preference_score(tags, prefs):
     return score, matches
 
 
-def rank(records, profiles, options=None, *, seen=(), familiar_genres=(), saved=()):
+def taste_from_ratings(history):
+    totals = defaultdict(list)
+    for entry in history:
+        rating = viewing_rating(entry.get("viewing_rating"))
+        if rating is None:
+            continue
+        tags = features(entry["title"])
+        for field in ("genre", "director"):
+            for value in tags[field]:
+                totals[field, value].append((rating - 3) / 2)
+    return {tag: sum(ratings) / len(ratings) for tag, ratings in totals.items()}
+
+
+def feedback_adjustment(tags, feedback):
+    matches = sorted(
+        (score, field, value)
+        for (field, value), score in feedback.items()
+        if value in tags[field]
+    )
+    if not matches:
+        return 0, None
+    score = sum(item[0] for item in matches) / len(matches)
+    if score > 0:
+        _, field, value = matches[-1]
+        return 0.8 * score, f"shares {field} {value} with titles you rated higher"
+    if score < 0:
+        _, field, value = matches[0]
+        return 0.8 * score, f"shares {field} {value} with titles you rated lower"
+    return 0, None
+
+
+def rank(records, profiles, options=None, *, seen=(), familiar_genres=(), saved=(), feedback=None):
     options = options or {}
     familiar_genres, seen, saved = set(familiar_genres), set(seen), set(saved)
     candidates = {}
@@ -100,6 +131,11 @@ def rank(records, profiles, options=None, *, seen=(), familiar_genres=(), saved=
         if options.get("discovery") == "on" and familiar_genres and new_genres:
             score += 1.25
             reasons.append(f"discovery: {', '.join(sorted(new_genres))}")
+        if feedback and options.get("feedback") != "off":
+            adjustment, explanation = feedback_adjustment(tags, feedback)
+            score += adjustment
+            if explanation:
+                reasons.append(explanation)
         candidates[key] = (record, tags["genre"], score, rating, reasons)
 
     chosen = []
@@ -170,13 +206,13 @@ async def preferences(ctx, *, query: str = ""):
 @commands.command()
 @commands.dm_only()
 async def recommend(ctx, *, query: str = ""):
-    """In a DM, rank unwatched titles. Options: genre, director, era, language, runtime, type, limit, diversity, discovery."""
-    options = parse_options(query, FILTER_FIELDS)
+    """In a DM, rank unwatched titles. Options: genre, director, era, language, runtime, type, limit, diversity, discovery, feedback."""
+    options = parse_options(query, {*FILTER_FIELDS, "feedback"})
     owner = str(ctx.author.id)
     collection = ctx.bot.personal
     async with collection.find({"owner": owner}) as cursor:
         rows = [row async for row in cursor]
-    profile, seen, saved, familiar = {}, set(), set(), set()
+    profile, seen, saved, familiar, history = {}, set(), set(), set(), []
     for row in rows:
         bucket = row.get("bucket")
         title = row.get("title")
@@ -185,13 +221,17 @@ async def recommend(ctx, *, query: str = ""):
                 if field in TASTE_FIELDS and isinstance(value, str):
                     profile[field] = value
         elif bucket == "history" and isinstance(title, dict):
+            history.append(row)
             seen.add(identity(title))
             familiar.update(features(title)["genre"])
         elif bucket == "watchlist" and isinstance(title, dict):
             saved.add(identity(title))
     if not familiar and profile.get("genre"):
         familiar.add(profile["genre"])
-    await show(ctx, rank(await catalog_rows(ctx.bot), [profile], options, seen=seen, familiar_genres=familiar, saved=saved))
+    await show(ctx, rank(
+        await catalog_rows(ctx.bot), [profile], options, seen=seen,
+        familiar_genres=familiar, saved=saved, feedback=taste_from_ratings(history),
+    ))
 
 
 @commands.command()

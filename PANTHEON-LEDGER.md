@@ -15,3 +15,9 @@
 - Added a read-only duplicate and malformed-row audit, retained-ID suggestions for review, fixture-based ranking evaluations, an offline demo, and backup and restore instructions. Existing duplicates remain pending owner review under issue #2. Distinct provider IDs can still represent the same work.
 - Verified Python 3.12.14, pinned install, 25 local tests including MongoDB Community Server 8.0.18 on loopback, offline demo, compile, and Git whitespace checks. The Mongo test verifies simultaneous adds, personal state isolation, and recovery through a database restart.
 - The release was qualified using synthetic catalog data and mocked Discord and TMDB boundaries. Live Discord and TMDB smoke tests require a test server and credentials. No production database access or hosted workflow dispatch took place.
+
+## 2026-12-10 · Draft follow-up
+
+- Added `!search` with title and alias matching, shared metadata filters, and pagination. Added `!title` for runtime, language, credits, and catalog rating details.
+- Added optional 1–5 ratings on existing private viewing-history entries. Private recommendations use genre and director feedback as a bounded score adjustment and explain its effect. Each request can disable that signal with `feedback=off`.
+- Verified 30 local tests, including rating persistence through a MongoDB Community Server 8.0.18 restart, owner isolation, clearing ratings, and synthetic ranking evaluations. The offline demo, compile, and Git whitespace checks passed.

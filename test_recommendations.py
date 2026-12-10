@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 from catalog import LocalCatalog, identity
 from catalog_audit import review
 from demo import FIXTURES
-from recommendations import FILTER_FIELDS, parse_options, rank
+from recommendations import FILTER_FIELDS, parse_options, rank, taste_from_ratings
 from tracking import watchlist
 
 
@@ -51,6 +51,27 @@ class RecommendationEvaluations(unittest.TestCase):
         self.assertEqual(identity(plain[0][0]), "local:movie:1")
         self.assertEqual(identity(discovery[0][0]), "local:movie:3")
         self.assertIn("discovery: comedy", discovery[0][1])
+
+    def test_history_feedback_adjusts_order_and_can_be_disabled(self):
+        watched = self.catalog.records["local:movie:1"]
+        title_id = watched["catalog_id"]
+        feedback = taste_from_ratings([{"title": watched, "viewing_rating": 5}])
+        boosted = rank(self.records, [], {"limit": 1}, seen={title_id}, feedback=feedback)
+        ignored = rank(self.records, [], {"limit": 1, "feedback": "off"}, seen={title_id}, feedback=feedback)
+        self.assertEqual(identity(boosted[0][0]), "local:movie:5")
+        self.assertIn("rated higher", boosted[0][1][0])
+        self.assertEqual(identity(ignored[0][0]), "local:movie:4")
+
+    def test_low_history_rating_reduces_rank_and_ignores_malformed_values(self):
+        watched = self.catalog.records["local:movie:4"]
+        feedback = taste_from_ratings([
+            {"title": watched, "viewing_rating": 1},
+            {"title": watched, "viewing_rating": True},
+            {"title": watched, "viewing_rating": 50},
+        ])
+        picks = rank(self.records, [], {"limit": 10}, feedback=feedback)
+        self.assertEqual(identity(picks[-1][0]), "local:movie:4")
+        self.assertIn("rated lower", picks[-1][1][0])
 
     def test_malformed_options_and_catalog(self):
         for query in ('runtime=0', 'type=person', 'era=1994', 'genre="unclosed', 'genre=a genre=b', 'limit=2.5', 'discovery=maybe'):
