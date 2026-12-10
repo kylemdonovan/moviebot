@@ -17,7 +17,7 @@ from discovery import search_titles, show_title
 from messages import InputError, MESSAGE_LIMIT, send_chunks
 from movie_events import MovieNightScheduleButton
 from movie_night import MovieNightButton, MovieNightCloseButton, MovieNightSetupButton, movie_night
-from recommendations import groupwatch, preferences, recommend, start_here
+from recommendations import groupwatch, pick, preferences, recommend, start_here
 from tracking import history, watchlist
 
 LOGGER = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ class MovieBot(commands.Bot):
         self.local_catalog = local_catalog or LocalCatalog()
         for command in (
             add_movie, random_movie, list_movies, watchlist, history,
-            preferences, recommend, groupwatch, start_here, search_titles, show_title, movie_night,
+            preferences, recommend, groupwatch, pick, start_here, search_titles, show_title, movie_night,
         ):
             self.add_command(command.copy())
 

@@ -1,11 +1,14 @@
 """Personal watchlist and history documents in the configured MongoDB database."""
 
 from datetime import UTC, datetime
+import random
+
+import discord
 
 from discord.ext import commands
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from catalog import SELECTOR, card, exact_matches, identity, parse_title
+from catalog import SELECTOR, card, exact_matches, identity, parse_title, positive_int
 from messages import InputError, send_chunks
 
 
@@ -116,6 +119,8 @@ async def modify(ctx, bucket, action, query):
         if len(rows) > 20:
             lines.append("Showing 20 most recent entries.")
         await send_chunks(ctx, "\n".join(lines))
+        if bucket == "watchlist":
+            await ctx.send("Pick from the unwatched titles on your list.", view=WatchlistMenu())
         return
 
     if action not in {"add", "remove"} or not query:
@@ -165,3 +170,57 @@ async def history(ctx, action: str = "list", *, query: str = None):
         await rate_history(ctx, action, query)
         return
     await modify(ctx, "history", action, query)
+
+class WatchlistMenu(discord.ui.View):
+    @discord.ui.button(label="Pick up to 90 minutes", style=discord.ButtonStyle.primary)
+    async def pick(self, interaction, button):
+        await interaction.response.defer(thinking=True)
+        try:
+            await send_watchlist_pick(interaction.followup, interaction.client, str(interaction.user.id), 90)
+        except PyMongoError:
+            await interaction.followup.send("The movie database is unavailable. Please try again later.")
+
+
+class WatchlistPicks(discord.ui.View):
+    def __init__(self, records):
+        super().__init__(timeout=300)
+        self.records = records
+
+    def next_pick(self):
+        row = self.records.pop()
+        self.again.disabled = not self.records
+        duration = positive_int(row.get("runtime"))
+        unit = "min/episode" if row.get("media_type") == "tv" else "min"
+        key = identity(row)
+        selector = f" · {key}" if SELECTOR.fullmatch(key) else ""
+        return f"**Watchlist pick** · {card(row)} · {duration} {unit}{selector}"
+
+    @discord.ui.button(label="Try another", style=discord.ButtonStyle.primary)
+    async def again(self, interaction, button):
+        if not self.records:
+            await interaction.response.send_message("You've seen all the picks for this search.")
+            return
+        await interaction.response.edit_message(content=self.next_pick(), view=self)
+
+
+async def send_watchlist_pick(target, bot, owner, runtime):
+    rows, watched = {}, set()
+    async with bot.personal.find({"owner": owner, "bucket": {"$in": ["watchlist", "history"]}}) as cursor:
+        async for entry in cursor:
+            row = entry.get("title")
+            if not isinstance(row, dict):
+                continue
+            if entry["bucket"] == "history":
+                watched.add(identity(row))
+            else:
+                rows[identity(row)] = row
+    eligible = [
+        row for key, row in rows.items()
+        if key != "name:" and key not in watched and 0 < (positive_int(row.get("runtime")) or 0) <= runtime
+    ]
+    if not eligible:
+        await target.send(f"No unwatched watchlist titles with a known runtime of {runtime} minutes or less. Try a larger cap.")
+        return
+    random.shuffle(eligible)
+    view = WatchlistPicks(eligible)
+    await target.send(view.next_pick(), view=view)

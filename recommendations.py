@@ -7,7 +7,7 @@ from discord.ext import commands
 
 from catalog import SELECTOR, card, identity, normalize, numeric_rating, positive_int, strings, text, year
 from messages import InputError, send_chunks
-from tracking import state_key, upsert, viewing_rating
+from tracking import send_watchlist_pick, state_key, upsert, viewing_rating
 
 TASTE_FIELDS = {"genre": 3, "director": 4, "language": 2, "era": 2}
 CATALOG_FILTERS = {*TASTE_FIELDS, "runtime", "type"}
@@ -263,3 +263,11 @@ async def start_here(ctx):
         "DM me for !watchlist, !history, !preferences and !recommend. "
         "For a group pick, use !groupwatch or open a vote with !movienight. Type !help for command details."
     )
+
+
+@commands.command()
+@commands.dm_only()
+async def pick(ctx, *, query: str = ""):
+    """Pick an unwatched title from your watchlist. Example: !pick runtime=90."""
+    runtime = parse_options(query, {"runtime"}).get("runtime", 90)
+    await send_watchlist_pick(ctx, ctx.bot, str(ctx.author.id), runtime)
